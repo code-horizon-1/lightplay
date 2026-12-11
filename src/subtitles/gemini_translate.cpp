@@ -130,7 +130,7 @@ std::string jsonEscape(std::string_view v) {
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
             default:
-                if (c < 0x20 || c == 0x7F) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", c); out += b; }
+                if (c < 0x20 || c == 0x7F) { char b[8]; std::snprintf(b, sizeof b, "\\u%04x", static_cast<unsigned int>(c)); out += b; }
                 else out += char(c);
         }
     }
@@ -257,7 +257,7 @@ std::vector<SubtitleCue> repairCues(std::vector<SubtitleCue> cues, double offset
 namespace {
 std::string srtTime(double s) {
     s = std::max(0.0, s);
-    long long ms = llround(s * 1000.0);
+    long long ms = std::llround(s * 1000.0);
     char b[32];
     std::snprintf(b, sizeof b, "%02lld:%02lld:%02lld,%03lld",
                   ms / 3600000, (ms / 60000) % 60, (ms / 1000) % 60, ms % 1000);

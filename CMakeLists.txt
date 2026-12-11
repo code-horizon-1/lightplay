@@ -122,7 +122,7 @@ if(LIGHTPLAY_BUILD_UI)
                 add_library(LightPlayThumbnail SHARED
                     src/shell/thumbnail_provider.cpp)
                 target_link_libraries(LightPlayThumbnail PRIVATE
-                    ole32 shlwapi mfplat mfreadwrite mfuuid)
+                    ole32 shell32 shlwapi mfplat mfreadwrite mfuuid)
                 lightplay_enable_warnings(LightPlayThumbnail)
                 install(TARGETS LightPlayThumbnail RUNTIME DESTINATION .)
             endif()
@@ -148,4 +148,8 @@ endif()
 if(TARGET LightPlay)
     add_custom_command(TARGET LightPlay POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E echo "::notice::LightPlay app built")
+endif()
+if(TARGET LightPlayThumbnail)
+    add_custom_command(TARGET LightPlayThumbnail POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E echo "::notice::LightPlay thumbnail built")
 endif()

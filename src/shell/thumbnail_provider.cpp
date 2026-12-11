@@ -14,6 +14,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <objbase.h>
+#include <propsys.h>
+#include <shlobj.h>
 #include <shlwapi.h>
 #include <thumbcache.h>
 #include <mfapi.h>
@@ -150,7 +153,8 @@ private:
         const int outH = scale >= 1.0 ? static_cast<int>(height)
                                       : static_cast<int>(height * scale + 0.5);
         BITMAPINFO info{};
-        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biSize =
+            static_cast<DWORD>(sizeof(BITMAPINFOHEADER));
         info.bmiHeader.biWidth = outW;
         info.bmiHeader.biHeight = -outH;
         info.bmiHeader.biPlanes = 1;
@@ -248,7 +252,7 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     }
     return TRUE;
 }
-extern "C" HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid,
+extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid,
                                             void** ppv) {
     if (ppv == nullptr) return E_POINTER;
     *ppv = nullptr;
@@ -259,10 +263,10 @@ extern "C" HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid,
     factory->Release();
     return hr;
 }
-extern "C" HRESULT WINAPI DllCanUnloadNow() {
+extern "C" __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow() {
     return g_refs.load() == 0 ? S_OK : S_FALSE;
 }
-extern "C" HRESULT WINAPI DllRegisterServer() {
+extern "C" __declspec(dllexport) HRESULT WINAPI DllRegisterServer() {
     wchar_t path[MAX_PATH];
     if (GetModuleFileNameW(g_instance, path, MAX_PATH) == 0) return E_FAIL;
     wchar_t key[MAX_PATH];
@@ -284,7 +288,7 @@ extern "C" HRESULT WINAPI DllRegisterServer() {
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return S_OK;
 }
-extern "C" HRESULT WINAPI DllUnregisterServer() {
+extern "C" __declspec(dllexport) HRESULT WINAPI DllUnregisterServer() {
     wchar_t key[MAX_PATH];
     for (const wchar_t* ext : kExtensions) {
         std::swprintf(key, MAX_PATH, L"Software\\Classes\\%s\\shellex\\%s", ext,
