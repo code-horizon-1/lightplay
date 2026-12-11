@@ -29,3 +29,4 @@ place; new files are added only when a feature genuinely needs one.
 Phase 1 exit criteria: CI green on windows-2025 + Linux core, portable
 ZIP plays a local file with ceiling + pre-analysis ducking on the target
 Windows 10 PC, budgets measured on that PC (not estimated).
+- **CPU < 1% (user top priority, 2026-12-11):** idle/background zero work; audio chain <1% of one core; video via D3D11VA hardware decode. Software-decoded heavy codecs (AV1/4K on 6th-gen Intel) are the documented exception - no fake claims.
