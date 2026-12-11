@@ -45,6 +45,7 @@ add_library(lightplay_core STATIC
     src/extras/extras.cpp
     src/security/security.cpp
     src/resource/budgets.cpp
+    src/device/device_policy.cpp
 )
 add_library(LightPlay::core ALIAS lightplay_core)
 target_include_directories(lightplay_core PUBLIC
@@ -75,7 +76,8 @@ if(LIGHTPLAY_BUILD_TESTS)
     enable_testing()
     add_executable(lightplay_core_tests
         tests/test_audio_core.cpp
-        tests/test_security.cpp)
+        tests/test_security.cpp
+        tests/test_round2.cpp)
     target_link_libraries(lightplay_core_tests PRIVATE LightPlay::core)
     lightplay_enable_warnings(lightplay_core_tests)
     add_test(NAME lightplay_core_tests COMMAND lightplay_core_tests)
@@ -135,3 +137,15 @@ endif()
 
 install(TARGETS lightplay_core ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+# CI stage annotations (2026-12-11): Windows job fails with logs behind
+# sign-in; these notices pinpoint the last stage reached on the run page.
+message(STATUS "::notice::LightPlay configure reached end of CMakeLists")
+if(TARGET lightplay_core_tests)
+    add_custom_command(TARGET lightplay_core_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E echo "::notice::core tests built")
+endif()
+if(TARGET LightPlay)
+    add_custom_command(TARGET LightPlay POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E echo "::notice::LightPlay app built")
+endif()

@@ -21,6 +21,8 @@ struct Entry {
 // build needs no LinguistTools/lrelease (not guaranteed by the CI Qt
 // install) and no translation file can go missing at deployment.
 const Entry kEntries[] = {
+    {"lightplay::ui::MainWindow", "Resumed from sleep - press Play to continue", "استؤنف من النوم - اضغط تشغيل للمتابعة"},
+    {"lightplay::ui::MainWindow", "update feed must be HTTPS", "يجب أن تكون خلاصة التحديث عبر HTTPS"},
     {"lightplay::ui::MainWindow", "Sharpen / upscale shader (GPU, optional)", "مظلّل الحدة / الرفع (بطاقة الرسوم، اختياري)"},
     {"lightplay::ui::MainWindow", "Shader on (uses GPU while active)", "المظلّل يعمل (يستخدم بطاقة الرسوم أثناء تفعيله)"},
     {"lightplay::ui::MainWindow", "Save local crash dump (opt-in, never uploaded)", "حفظ ملف انهيار محلي (اختياري، لا يُرفع أبدًا)"},
