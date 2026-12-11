@@ -9,34 +9,18 @@ namespace {
 double dbToLinear(double db) noexcept { return std::pow(10.0, db / 20.0); }
 
 // Catmull-Rom cubic interpolation peak between p1 and p2 (with neighbours
-// p0, p3), evaluated EXACTLY: endpoints plus derivative roots in (0,1).
-// Sampling at 4 phases under-read the true cubic maximum by up to ~3%
-// (round-2 violent test at -60 dB ceiling); exact evaluation costs a
-// quadratic solve only on segments already near the ceiling.
+// p0, p3), sampled at 4 phases. This estimates the inter-sample peak that
+// a DAC reconstruction filter would produce.
 double interpolatedPeak(double p0, double p1, double p2, double p3) noexcept {
-    // v(t) = a t^3 + b t^2 + c t + d
-    const double a = 0.5 * (-p0 + 3.0 * p1 - 3.0 * p2 + p3);
-    const double b = 0.5 * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3);
-    const double c = 0.5 * (-p0 + p2);
-    const double d = p1;
     double peak = std::max(std::abs(p1), std::abs(p2));
-    const auto eval = [&](double t) {
-        peak = std::max(peak, std::abs(((a * t + b) * t + c) * t + d));
-    };
-    // Derivative 3a t^2 + 2b t + c = 0.
-    const double qa = 3.0 * a, qb = 2.0 * b, qc = c;
-    if (std::abs(qa) < 1e-18) {
-        if (std::abs(qb) > 1e-18) {
-            const double t = -qc / qb;
-            if (t > 0.0 && t < 1.0) eval(t);
-        }
-    } else {
-        const double disc = qb * qb - 4.0 * qa * qc;
-        if (disc >= 0.0) {
-            const double root = std::sqrt(disc);
-            for (double t : {(-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa)})
-                if (t > 0.0 && t < 1.0) eval(t);
-        }
+    for (int i = 1; i < 4; ++i) {
+        const double t = static_cast<double>(i) * 0.25;
+        const double t2 = t * t;
+        const double t3 = t2 * t;
+        const double v = 0.5 * ((2.0 * p1) + (-p0 + p2) * t +
+                                (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 +
+                                (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+        peak = std::max(peak, std::abs(v));
     }
     return peak;
 }
@@ -45,23 +29,11 @@ double interpolatedPeak(double p0, double p1, double p2, double p3) noexcept {
 
 TruePeakLimiter::TruePeakLimiter(const Config& config) { setConfig(config); }
 
-namespace {
-double sane(double v, double fallback, double lo, double hi) noexcept {
-    return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
-}
-}  // namespace
-
 void TruePeakLimiter::setConfig(const Config& config) {
     config_ = config;
-    // Hostile/impossible config (round-2 violent tests): never UB, never
-    // a giant delay-line allocation, never a NaN ceiling that silently
-    // disables the guarantee.
-    config_.sampleRateHz = sane(config_.sampleRateHz, 48000.0, 1000.0, 384000.0);
-    config_.channels = std::clamp<std::size_t>(config_.channels, 1, 32);
-    config_.ceilingDb = sane(config_.ceilingDb, -6.0, -80.0, 0.0);
-    config_.marginDb = sane(config_.marginDb, 0.7, 0.0, 12.0);
-    config_.lookAheadMs = sane(config_.lookAheadMs, 5.0, 0.0, 100.0);
-    config_.releaseMs = sane(config_.releaseMs, 120.0, 1.0, 5000.0);
+    if (config_.channels == 0) {
+        config_.channels = 1;
+    }
     delayFrames_ = static_cast<std::size_t>(
         std::max(4.0, std::round(config_.lookAheadMs * config_.sampleRateHz / 1000.0)));
     delayLine_.assign(delayFrames_ * config_.channels, 0.0f);
@@ -77,7 +49,7 @@ void TruePeakLimiter::setConfig(const Config& config) {
 }
 
 void TruePeakLimiter::setCeilingDb(double ceilingDb) noexcept {
-    config_.ceilingDb = sane(ceilingDb, config_.ceilingDb, -80.0, 0.0);
+    config_.ceilingDb = ceilingDb;
 }
 
 double TruePeakLimiter::effectiveCeilingLinear() const noexcept {

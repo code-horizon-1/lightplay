@@ -7,21 +7,7 @@ namespace lightplay::analysis {
 namespace {
 
 double linearToDb(double v) noexcept {
-    return (std::isfinite(v) && v > 0.0)
-               ? std::clamp(20.0 * std::log10(v), -120.0, 60.0) : -120.0;
-}
-double sane(double v, double fallback, double lo, double hi) noexcept {
-    return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
-}
-EventMapConfig saneConfig(EventMapConfig c) noexcept {
-    c.sampleRateHz = sane(c.sampleRateHz, 48000.0, 1000.0, 384000.0);
-    c.channels = std::clamp<std::size_t>(c.channels, 1, 64);
-    c.loudAboveDialogueDb = sane(c.loudAboveDialogueDb, 10.0, 0.0, 60.0);
-    c.absolutePeakFloorDb = sane(c.absolutePeakFloorDb, -18.0, -120.0, 0.0);
-    c.preDuckMs = sane(c.preDuckMs, 250.0, 0.0, 10000.0);
-    c.postDuckMs = sane(c.postDuckMs, 350.0, 0.0, 10000.0);
-    c.mergeGapMs = sane(c.mergeGapMs, 400.0, 0.0, 60000.0);
-    return c;
+    return v > 0.0 ? 20.0 * std::log10(v) : -120.0;
 }
 
 } // namespace
@@ -29,13 +15,10 @@ EventMapConfig saneConfig(EventMapConfig c) noexcept {
 EventMap analyseEvents(const float* interleaved, std::size_t frames,
                        const EventMapConfig& config) {
     EventMap map;
-    if (interleaved == nullptr || frames == 0 || config.channels == 0 ||
-        config.channels > 64 || !std::isfinite(config.sampleRateHz) ||
-        config.sampleRateHz <= 0.0) {
+    if (interleaved == nullptr || frames == 0 || config.channels == 0) {
         return map;
     }
-    const EventMapConfig cfg = saneConfig(config);
-    const double sampleRate = cfg.sampleRateHz;
+    const double sampleRate = config.sampleRateHz;
     const std::size_t binFrames = static_cast<std::size_t>(
         std::max(1.0, std::round(sampleRate / 1000.0)));  // 1 ms bins
     const std::size_t bins = (frames + binFrames - 1) / binFrames;
@@ -47,8 +30,8 @@ EventMap analyseEvents(const float* interleaved, std::size_t frames,
         const std::size_t end = std::min(frames, begin + binFrames);
         double peak = 0.0;
         for (std::size_t f = begin; f < end; ++f) {
-            for (std::size_t ch = 0; ch < cfg.channels; ++ch) {
-                const float v = interleaved[f * cfg.channels + ch];
+            for (std::size_t ch = 0; ch < config.channels; ++ch) {
+                const float v = interleaved[f * config.channels + ch];
                 if (std::isfinite(v)) {
                     peak = std::max(peak, static_cast<double>(std::abs(v)));
                 }
@@ -62,15 +45,15 @@ EventMap analyseEvents(const float* interleaved, std::size_t frames,
     // Dialogue level from short-term loudness percentile.
     audio::LevellingConfig loudConfig;
     loudConfig.sampleRateHz = sampleRate;
-    loudConfig.channels = cfg.channels;
+    loudConfig.channels = config.channels;
     const auto loudness = audio::shortTermLoudnessDb(interleaved, frames, loudConfig);
     map.dialogueLevelDb = audio::programmeLoudnessDb(loudness, 50.0);
 
     const double thresholdDb =
-        std::max(cfg.absolutePeakFloorDb,
-                 map.dialogueLevelDb + cfg.loudAboveDialogueDb);
+        std::max(config.absolutePeakFloorDb,
+                 map.dialogueLevelDb + config.loudAboveDialogueDb);
     const std::size_t mergeGapBins = static_cast<std::size_t>(
-        std::max(0.0, cfg.mergeGapMs));  // 1 bin == 1 ms
+        std::max(0.0, config.mergeGapMs));  // 1 bin == 1 ms
 
     std::size_t b = 0;
     while (b < bins) {
@@ -116,11 +99,9 @@ EventMap analyseEvents(const float* interleaved, std::size_t frames,
 audio::GainCurve duckingCurve(const EventMap& map, double durationSeconds,
                               double ceilingDb, double hopMs) {
     audio::GainCurve curve;
-    curve.hopMs = sane(hopMs, 10.0, 0.1, 10000.0);
-    const double duration = sane(durationSeconds, 0.0, 0.0, 86400.0 * 7);
-    const double ceiling = sane(ceilingDb, -12.0, -80.0, 0.0);
+    curve.hopMs = hopMs;
     const std::size_t hops = static_cast<std::size_t>(
-        std::clamp(std::ceil(duration * 1000.0 / curve.hopMs), 1.0, 10000000.0));
+        std::max(1.0, std::ceil(durationSeconds * 1000.0 / hopMs)));
     // Baseline is an upper bound, not 0 dB: combineMin() takes the minimum
     // with the levelling curve, so a 0 dB baseline silently cancelled
     // every levelling boost (dialogue never rose; harsh real-file test
@@ -129,23 +110,15 @@ audio::GainCurve duckingCurve(const EventMap& map, double durationSeconds,
 
     const double preSeconds = 0.250;
     const double postSeconds = 0.350;
-    for (const LoudEvent& rawEvent : map.events) {
-        if (!std::isfinite(rawEvent.startSeconds) ||
-            !std::isfinite(rawEvent.endSeconds) ||
-            !std::isfinite(rawEvent.peakDb)) {
-            continue;  // hostile event: ignore, ceiling limiter still guards
-        }
-        LoudEvent event = rawEvent;
-        event.startSeconds = std::clamp(event.startSeconds, 0.0, duration);
-        event.endSeconds = std::clamp(event.endSeconds, event.startSeconds, duration);
-        const double neededDb = std::min(0.0, ceiling - event.peakDb);
+    for (const LoudEvent& event : map.events) {
+        const double neededDb = std::min(0.0, ceilingDb - event.peakDb);
         if (neededDb >= 0.0) {
             continue;
         }
         const double rampStart = std::max(0.0, event.startSeconds - preSeconds);
         const double rampEnd = event.endSeconds + postSeconds;
         for (std::size_t h = 0; h < hops; ++h) {
-            const double t = static_cast<double>(h) * curve.hopMs / 1000.0;
+            const double t = static_cast<double>(h) * hopMs / 1000.0;
             if (t < rampStart || t > rampEnd) {
                 continue;
             }
@@ -168,14 +141,12 @@ audio::GainCurve combineMin(const audio::GainCurve& a, const audio::GainCurve& b
     const std::size_t n = std::max(a.gainDb.size(), b.gainDb.size());
     out.gainDb.resize(n);
     for (std::size_t i = 0; i < n; ++i) {
-        const float rawA = a.gainDb.empty()
-                               ? 0.0f
-                               : a.gainDb[std::min(i, a.gainDb.size() - 1)];
-        const float rawB = b.gainDb.empty()
-                               ? 0.0f
-                               : b.gainDb[std::min(i, b.gainDb.size() - 1)];
-        const float av = std::isfinite(rawA) ? rawA : 0.0f;
-        const float bv = std::isfinite(rawB) ? rawB : 0.0f;
+        const float av = a.gainDb.empty()
+                             ? 0.0f
+                             : a.gainDb[std::min(i, a.gainDb.size() - 1)];
+        const float bv = b.gainDb.empty()
+                             ? 0.0f
+                             : b.gainDb[std::min(i, b.gainDb.size() - 1)];
         out.gainDb[i] = std::min(av, bv);
     }
     return out;
@@ -189,8 +160,7 @@ constexpr double kHopMs = 10.0;
 
 void StreamingAnalyser::addChunk(const float* interleaved, std::size_t frames) {
     if (interleaved == nullptr || frames == 0 || config_.channels == 0 ||
-        config_.channels > 64 || !std::isfinite(config_.sampleRateHz) ||
-        config_.sampleRateHz < 1000.0 || config_.sampleRateHz > 384000.0) {
+        !(config_.sampleRateHz > 0.0)) {
         return;
     }
     const std::size_t binFrames = static_cast<std::size_t>(
@@ -275,12 +245,11 @@ PreAnalysisResult StreamingAnalyser::finalise(double ceilingDb,
     result.map.dialogueLevelDb = audio::programmeLoudnessDb(loudness, 50.0);
 
     // Events: same threshold/merge rules as analyseEvents(), on 10 ms bins.
-    const EventMapConfig cfg = saneConfig(config_);
     const double thresholdDb =
-        std::max(cfg.absolutePeakFloorDb,
-                 result.map.dialogueLevelDb + cfg.loudAboveDialogueDb);
+        std::max(config_.absolutePeakFloorDb,
+                 result.map.dialogueLevelDb + config_.loudAboveDialogueDb);
     const std::size_t mergeGapBins = static_cast<std::size_t>(
-        std::max(0.0, cfg.mergeGapMs / kHopMs));
+        std::max(0.0, config_.mergeGapMs / kHopMs));
     std::size_t b = 0;
     while (b < bins.size()) {
         if (linearToDb(bins[b].peak) < thresholdDb) {

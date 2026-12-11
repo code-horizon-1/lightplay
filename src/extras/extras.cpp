@@ -38,12 +38,8 @@ const std::vector<std::string>& thumbnailExtensions() {
 }
 bool isThumbnailExtension(const std::string& pathOrExt) {
     std::string ext = pathOrExt;
-    if (ext.empty() || ext.back() == ' ' || ext.back() == '.') return false;
     const auto dot = ext.find_last_of('.');
     if (dot == std::string::npos) return false;
-    const auto slash = ext.find_last_of("/\\");
-    if (slash != std::string::npos && dot < slash) return false;  // dot in dir name
-    // ".mp4" alone is an extension query (API accepts path OR extension).
     ext = ext.substr(dot);
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c){ return char(std::tolower(c)); });
