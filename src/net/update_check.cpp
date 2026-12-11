@@ -1,10 +1,20 @@
 #include "lightplay/net/update_check.hpp"
 #include <algorithm>
 #include <cctype>
+#include "lightplay/security/security.hpp"
 namespace lightplay::net {
 namespace {
 std::string attr(std::string_view xml, std::string_view name) {
-    std::size_t pos = xml.find(name);
+    std::size_t pos = 0;
+    while (true) {
+        pos = xml.find(name, pos);
+        if (pos == std::string_view::npos) return {};
+        // Attribute-name boundary: reject xurl=/data-url= spoofs.
+        if (pos == 0 || xml[pos - 1] == ' ' || xml[pos - 1] == '\t' ||
+            xml[pos - 1] == '\n' || xml[pos - 1] == '<')
+            break;
+        pos += name.size();
+    }
     if (pos == std::string_view::npos) return {};
     pos += name.size();
     while (pos < xml.size() && (xml[pos] == ' ' || xml[pos] == '=')) ++pos;
@@ -46,7 +56,12 @@ AppcastItem parseAppcast(std::string_view xml) {
     if (item.sha256.empty()) item.sha256 = attr(scope, "sha256");
     std::string len = attr(scope, "length");
     if (!len.empty()) { try { item.lengthBytes = std::stoll(len); } catch (...) { item.lengthBytes = 0; } }
-    if (item.url.rfind("https://", 0) != 0) item.url.clear();  // HTTPS only
+    if (item.lengthBytes < 0 || item.lengthBytes > (2LL << 30)) item.lengthBytes = 0;
+    if (!security::isHttpsUrl(item.url)) item.url.clear();  // HTTPS+host only
+    for (char c : item.version) {
+        const bool ok = std::isdigit(static_cast<unsigned char>(c)) || c == '.';
+        if (!ok) { item.version.clear(); break; }
+    }
     return item;
 }
 int compareVersions(std::string_view a, std::string_view b) {

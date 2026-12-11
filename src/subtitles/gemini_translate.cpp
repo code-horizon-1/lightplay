@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include "lightplay/security/security.hpp"
 namespace lightplay::subtitles {
 namespace {
 bool finitePos(double v) { return std::isfinite(v) && v > 0.0; }
@@ -37,6 +38,7 @@ bool readJsonString(std::string_view s, std::size_t& pos, std::string& out) {
     while (pos < s.size()) {
         char c = s[pos++];
         if (c == '"') return true;
+        if (out.size() > 8192) return false;  // bounded string
         if (c != '\\') { out += c; continue; }
         if (pos >= s.size()) return false;
         char e = s[pos++];
@@ -105,6 +107,7 @@ std::string geminiEndpoint(std::string_view model) {
            std::string(model) + ":generateContent";
 }
 std::string base64Encode(const std::uint8_t* data, std::size_t bytes) {
+    if (data == nullptr) return {};
     static constexpr char kT[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out; out.reserve((bytes + 2) / 3 * 4);
     for (std::size_t i = 0; i < bytes; i += 3) {
@@ -134,6 +137,7 @@ std::string jsonEscape(std::string_view v) {
     return out;
 }
 StyleProfile styleProfileFromExamples(std::string_view text) {
+    if (text.size() > 256u << 10) text = text.substr(0, 256u << 10);
     StyleProfile p;
     std::vector<std::string> lines;
     std::size_t pos = 0;
@@ -175,6 +179,7 @@ std::string buildGeminiRequestJson(std::string_view prompt, const std::uint8_t* 
            "\"}}]}],\"generationConfig\":{\"temperature\":0.2,\"responseMimeType\":\"application/json\"}}";
 }
 std::vector<SubtitleCue> parseCuesJson(std::string_view text) {
+    if (text.size() > 4u << 20) return {};  // hostile/huge response cap
     std::vector<SubtitleCue> out;
     std::size_t pos = 0;
     while (pos < text.size() && out.size() < 2000) {
@@ -196,7 +201,7 @@ std::vector<SubtitleCue> parseCuesJson(std::string_view text) {
             if (pos < text.size() && text[pos] == '"') {
                 std::string val;
                 if (!readJsonString(text, pos, val)) return out;
-                if (key == "arabic" || key == "text" || key == "translation") { cue.arabic = trim(val); haveArabic = !cue.arabic.empty(); }
+                if (key == "arabic" || key == "text" || key == "translation") { cue.arabic = security::sanitizeSubtitleText(trim(val), 500); haveArabic = !cue.arabic.empty(); }
                 else if (key == "source" || key == "original") cue.source = trim(val);
             } else {
                 double num = 0.0;
@@ -269,10 +274,11 @@ std::string wrapArabic(const std::string& text) {
 } // namespace
 std::string renderSrt(const std::vector<SubtitleCue>& cues) {
     std::string out;
-    for (std::size_t i = 0; i < cues.size(); ++i) {
+    const std::size_t n = std::min<std::size_t>(cues.size(), 10000);
+    for (std::size_t i = 0; i < n; ++i) {
         out += std::to_string(i + 1) + "\n" + srtTime(cues[i].startSeconds) +
                " --> " + srtTime(cues[i].endSeconds) + "\n" +
-               wrapArabic(cues[i].arabic) + "\n\n";
+               wrapArabic(security::sanitizeSubtitleText(cues[i].arabic)) + "\n\n";
     }
     return out;
 }
@@ -296,7 +302,9 @@ std::vector<std::uint8_t> wavToMono16k(const std::uint8_t* wav, std::size_t byte
     }
     if (data == nullptr || channels == 0 || channels > 8 || rate < 4000 || rate > 192000) return {};
     const std::size_t bytesPerSample = bits / 8;
-    if (bytesPerSample == 0 || (format != 1 && format != 3)) return {};
+    if (bytesPerSample == 0 || (format != 1 && format != 3) ||
+        (format == 1 && bits != 8 && bits != 16 && bits != 24 && bits != 32) ||
+        (format == 3 && bits != 32)) return {};
     const std::size_t frames = dataBytes / (bytesPerSample * channels);
     if (frames == 0) return {};
     auto sample = [&](std::size_t frame, std::uint16_t ch) -> double {

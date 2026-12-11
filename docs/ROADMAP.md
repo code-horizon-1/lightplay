@@ -95,3 +95,27 @@ inside the 64 MB gate; gunshot peaks survive exactly (max, not mean).
 Cache: CacheLocation/lightplay-analysis/<sha1(path|size|mtime|track|
 ceilingOn|ceiling|levelling)>.bin (v2, bounds/finiteness-checked on load). Playback pauses
 during first scan and resumes after; cache hits apply instantly.
+
+## Security + resource intelligence (2026-12-11)
+- Core `security` module: media-target scheme allow-list (lavfi/fd/file/
+  avdevice/option injection rejected), protocol unwrap, proxy/API-key
+  header validation, bounded playlist parse, archive-entry traversal
+  rejection, subtitle HTML/ASS/ANSI sanitisation, cache-count
+  consistency gate, constant-time SHA compare, secret redaction.
+- Fixes: libmpv loaded by absolute exe-dir path only (DLL hijack),
+  yt-dlp hook OFF until SHA-verified binary set (no PATH/cwd exec),
+  mpv config=no, subtitle/appcast download links HTTPS-only + size
+  caps, encode overwrite same-path (case/slash/dotdot) rejection.
+- Tests: `tests/test_security.cpp` deterministic fuzz (zip, playlist,
+  cues/SRT, appcast, WAV, Gemini, all parsers) in CI ctest Linux+
+  Windows; Linux core+tests now ASan+UBSan via CMake (workflow
+  untouched). 43 cases / 98,560 checks locally, 0 failures.
+- Resource budgets (`resource/budgets.hpp`, test-asserted): stream
+  cache 30 MiB/15 s, disk analysis cache <=64 MiB total + <=32 files
+  LRU-evicted, per-file <=16 MiB, downloads capped (subtitle 5 MiB,
+  appcast 1 MiB, yt-dlp 64 MiB), playlist/folder caps, polling
+  250 ms playing / 1 s paused / 5 s minimised, no timer before init,
+  no background downloads/processes, lazy yt-dlp/shader/subtitles.
+  Measured (dev VM): worst chain 196x realtime = 0.51% of a core
+  native (49x under ASan+UBSan), pre-analysis 2438x realtime;
+  2 h resident: gain 2.75 MB + waveform 2.06 MB (+ transient bins).

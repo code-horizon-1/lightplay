@@ -1,6 +1,7 @@
 #include "lightplay/tools/encode_job.hpp"
 #include <cmath>
 #include <cstdio>
+#include "lightplay/security/security.hpp"
 namespace lightplay::tools {
 namespace {
 std::string num(double v) {
@@ -39,10 +40,18 @@ EncodePlan planEncodeJob(const EncodeJob& job) {
         return plan;
     };
     if (job.inputs.empty()) return fail("no input file");
+    if (job.inputs.size() > 1000) return fail("too many inputs");
     for (const std::string& in : job.inputs) {
-        if (in.empty()) return fail("empty input path");
-        if (in == job.outputPath) return fail("output would overwrite input");
+        if (in.empty() || !security::isSafeMediaTarget(in) ||
+            in.rfind("http", 0) == 0 || in.rfind("rtsp", 0) == 0 ||
+            in.rfind("archive:", 0) == 0)
+            return fail("unsafe input path");  // local files only
+        if (security::samePathLexical(in, job.outputPath))
+            return fail("output would overwrite input");
     }
+    if (security::hasControlChars(job.outputPath) ||
+        job.outputPath.rfind("-", 0) == 0)
+        return fail("unsafe output path");
     if (job.outputPath.empty()) return fail("no output file");
     if (!endsWithNoCase(job.outputPath, plan.outputExtension.c_str())) {
         return fail("output extension does not match preset");
@@ -51,12 +60,14 @@ EncodePlan planEncodeJob(const EncodeJob& job) {
     if (trim && job.inputs.size() != 1) {
         return fail("trim applies to a single input; merge is whole files");
     }
-    if (!std::isfinite(job.startSeconds) || job.startSeconds < 0.0) {
+    if (!std::isfinite(job.startSeconds) || job.startSeconds < 0.0 ||
+        job.startSeconds > 7.0 * 86400.0) {
         return fail("invalid start time");
     }
     if (job.endSeconds > 0.0 &&
         (!std::isfinite(job.endSeconds) ||
-         job.endSeconds <= job.startSeconds)) {
+         job.endSeconds <= job.startSeconds ||
+         job.endSeconds > 7.0 * 86400.0)) {
         return fail("end time must be after start time");
     }
     if (job.qualityCrf < 10 || job.qualityCrf > 40) {

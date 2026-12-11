@@ -59,6 +59,8 @@ bool listZipEntries(const std::filesystem::path& path, std::vector<ZipEntry>& ou
         std::uint8_t loc[20];
         if (!readAt(f, eocdAbs - 20, loc, sizeof(loc)) ||
             u32(loc) != 0x07064b50u) return false;
+        if (u64(loc + 8) > fileSize || fileSize - u64(loc + 8) < 56)
+            return false;  // hostile ZIP64 locator offset
         std::uint8_t rec[56];
         if (!readAt(f, u64(loc + 8), rec, sizeof(rec)) ||
             u32(rec) != 0x06064b50u) return false;
@@ -66,7 +68,8 @@ bool listZipEntries(const std::filesystem::path& path, std::vector<ZipEntry>& ou
         cdSize = u64(rec + 40);
         cdOffset = u64(rec + 48);
     }
-    if (count > kMaxEntries || cdSize > kMaxCentralDir ||
+    if (count > kMaxEntries || count * 46 > cdSize ||
+        cdSize > kMaxCentralDir ||
         cdOffset > fileSize || cdSize > fileSize - cdOffset) return false;
     std::vector<std::uint8_t> cd(static_cast<std::size_t>(cdSize));
     if (cdSize > 0 && !readAt(f, cdOffset, cd.data(), cd.size()))
@@ -94,6 +97,10 @@ bool listZipEntries(const std::filesystem::path& path, std::vector<ZipEntry>& ou
                 if (tag == 0x0001 && len >= 8) usize = u64(&cd[xp + 4]);
                 xp += 4 + len;
             }
+        }
+        for (std::size_t k = 0; k < nameLen; ++k) {
+            const auto ch = cd[pos + 46 + k];
+            if (ch < 0x20 || ch == 0x7F) return false;  // control/NUL name
         }
         ZipEntry entry;
         entry.name.assign(reinterpret_cast<const char*>(&cd[pos + 46]),

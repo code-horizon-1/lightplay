@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include "lightplay/security/security.hpp"
 
 namespace lightplay::net {
 namespace {
@@ -52,6 +53,8 @@ YtDlpPin ytDlpPin() noexcept {
 }
 
 bool isDirectStreamUrl(std::string_view url) {
+    if (security::hasControlChars(url) || url.find(' ') != std::string_view::npos)
+        return false;
     const std::string u = lower(url);
     if (startsWith(u, "rtsp://") || startsWith(u, "rtmp://") ||
         startsWith(u, "udp://")) {
@@ -75,6 +78,9 @@ bool isDirectStreamUrl(std::string_view url) {
 }
 
 bool needsResolver(std::string_view url) {
+    if (security::hasControlChars(url) ||
+        url.find(' ') != std::string_view::npos)
+        return false;
     const std::string u = lower(url);
     return (startsWith(u, "http://") || startsWith(u, "https://")) &&
            !isDirectStreamUrl(url);
@@ -105,7 +111,9 @@ std::string sha256FromSums(std::string_view sumsBody,
                                                : eol - pos);
         pos = eol == std::string_view::npos ? sumsBody.size() : eol + 1;
         // GNU format: "<64 hex><space><space-or-*><name>"
-        if (line.size() > 66 && line.substr(66) == fileName) {
+        if (line.size() > 66 && line[64] == ' ' &&
+            (line[65] == ' ' || line[65] == '*') &&
+            line.substr(66) == fileName) {
             const std::string hash = lower(line.substr(0, 64));
             const bool hex = std::all_of(hash.begin(), hash.end(), [](char c) {
                 return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
@@ -122,7 +130,7 @@ bool sha256Matches(std::string_view actualHex, std::string_view expectedHex) {
     if (actualHex.size() != 64 || expectedHex.size() != 64) {
         return false;
     }
-    return lower(actualHex) == lower(expectedHex);
+    return security::constantTimeEqual(lower(actualHex), lower(expectedHex));
 }
 
 } // namespace lightplay::net

@@ -1,9 +1,13 @@
 #include "player/mpv_player.hpp"
 
 #include "lightplay/extras/extras.hpp"
+#include "lightplay/resource/budgets.hpp"
+#include "lightplay/security/security.hpp"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QLibrary>
 #include <QStandardPaths>
 #include <QStringList>
@@ -70,7 +74,7 @@ bool resolve(QLibrary& library, const char* name, Fn& out) {
 namespace lightplay::player {
 
 MpvPlayer::MpvPlayer(QObject* parent) : QObject(parent) {
-    pollTimer_.setInterval(100);
+    pollTimer_.setInterval(resource::kPollPausedMs);
     connect(&pollTimer_, &QTimer::timeout, this, &MpvPlayer::pollEvents);
 }
 
@@ -89,10 +93,19 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
     }
 #ifdef LIGHTPLAY_WITH_LIBMPV
     library_ = new QLibrary(this);
+    // DLL search-order hijacking defence: load ONLY the libmpv beside
+    // the executable by absolute path, never a bare name that Windows
+    // would resolve through cwd/PATH (a planted libmpv-2.dll next to
+    // a downloaded video must never execute).
 #ifdef Q_OS_WIN
-    library_->setFileName(QStringLiteral("libmpv-2"));
+    library_->setFileName(QDir(QCoreApplication::applicationDirPath())
+                              .filePath(QStringLiteral("libmpv-2.dll")));
 #else
-    library_->setFileName(QStringLiteral("mpv"));
+    library_->setFileName(QDir(QCoreApplication::applicationDirPath())
+                              .filePath(QStringLiteral("libmpv.so")));
+    if (!QFileInfo::exists(library_->fileName())) {
+        library_->setFileName(QStringLiteral("mpv"));  // dev fallback
+    }
 #endif
     if (!library_->load()) {
         if (errorOut != nullptr) {
@@ -135,20 +148,22 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
     setOption("vo", "gpu-next");
     setOption("profile", "fast");
     setOption("osc", "no");
+    setOption("config", "no");  // no mpv.conf/script injection surface
     setOption("input-default-bindings", "no");
     setOption("input-vo-keyboard", "no");
     setOption("keep-open", "yes");
     setOption("sub-auto", "no");  // subtitles optional/off by default
-    setOption("ytdl", "yes");     // web streams via yt-dlp when present
+    setOption("ytdl", "no");  // enabled ONLY with verified yt-dlp path
+    // (bare ytdl=yes would run any yt-dlp found on PATH/cwd)
     // Bandwidth + RAM budget (user rule 2026-12-11): pull only the chosen
     // quality, bounded buffers, no background/prefetch downloads. mpv
     // defaults are demuxer-max-bytes=150MiB + back=75MiB of RAM cache;
     // ours caps total stream cache at 40MiB and look-ahead at 20 s, so
     // abandoning/seeking wastes at most ~20 s of the chosen stream.
     setOption("cache", "yes");
-    setOption("cache-secs", "20");
-    setOption("demuxer-max-bytes", "32MiB");
-    setOption("demuxer-max-back-bytes", "8MiB");
+    setOption("cache-secs", "15");
+    setOption("demuxer-max-bytes", "24MiB");
+    setOption("demuxer-max-back-bytes", "6MiB");
     setOption("demuxer-readahead-secs", "5");
     setOption("cache-on-disk", "no");
     setOption("prefetch-playlist", "no");
@@ -199,6 +214,10 @@ bool MpvPlayer::command(const char* args[]) {
 }
 
 bool MpvPlayer::openFile(const QString& pathOrUrl) {
+    if (!security::isSafeMediaTarget(pathOrUrl.toStdString())) {
+        emit errorOccurred(tr("Could not open: %1").arg(pathOrUrl));
+        return false;  // scheme/option injection rejected
+    }
     if (handle_ == nullptr) {
         emit errorOccurred(tr("Player is not initialised."));
         return false;
@@ -238,7 +257,17 @@ void MpvPlayer::setSpeed(double factor) {
     setPropertyDouble("speed", std::clamp(factor, 0.1, 4.0));
 }
 
-void MpvPlayer::applyAudioSettings(const AudioSettings& settings) {
+void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
+    AudioSettings settings = settingsIn;
+    auto clampDb = [](double v) {
+        return std::isfinite(v) ? std::clamp(v, -24.0, 24.0) : 0.0;
+    };
+    settings.ceilingDb = std::isfinite(settings.ceilingDb)
+                             ? std::clamp(settings.ceilingDb, -60.0, 0.0)
+                             : -12.0;
+    for (double& g : settings.eqGainDb) g = clampDb(g);
+    settings.dialogueBoostDb = clampDb(settings.dialogueBoostDb);
+    settings.bassGainDb = clampDb(settings.bassGainDb);
     audioSettings_ = settings;
     if (handle_ == nullptr) {
         return;
@@ -311,8 +340,11 @@ void MpvPlayer::setRidingGainDb(double gainDb) {
     }
     // af-command targets the labelled volume filter without rebuilding
     // the chain (supported since mpv 2023-10-05, fix for #11180).
-    const QByteArray value =
-        QByteArray("volume=") + QByteArray::number(gainDb, 'f', 2) + "dB";
+    const double safeGain = std::isfinite(gainDb)
+                                ? std::clamp(gainDb, -60.0, 24.0)
+                                : 0.0;
+    const QByteArray value = QByteArray("volume=") +
+                             QByteArray::number(safeGain, 'f', 2) + "dB";
     const char* args[] = {"af-command", "ride", "volume", value.constData(), nullptr};
     command(args);
 }
@@ -874,6 +906,22 @@ void MpvPlayer::pollEvents() {
     if (std::abs(duration - lastDuration_) > 0.05) {
         lastDuration_ = duration;
         emit durationChanged(duration);
+    }
+    // Resource intelligence: 4 Hz while playing, 1 Hz paused/idle,
+    // 0.2 Hz minimised. Idle/paused must cost ~zero CPU.
+    const int wanted = minimised_ ? resource::kPollMinimisedMs
+                       : isPaused() ? resource::kPollPausedMs
+                                    : resource::kPollPlayingMs;
+    if (pollTimer_.interval() != wanted) {
+        pollTimer_.setInterval(wanted);
+    }
+}
+
+void MpvPlayer::setMinimised(bool minimised) {
+    minimised_ = minimised;
+    if (pollTimer_.isActive()) {
+        pollTimer_.setInterval(minimised ? resource::kPollMinimisedMs
+                                         : resource::kPollPausedMs);
     }
 }
 

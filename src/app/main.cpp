@@ -2,6 +2,7 @@
 #include "ui/arabic_translator.hpp"
 #include "ui/main_window.hpp"
 #include "ui/theme.hpp"
+#include "lightplay/security/security.hpp"
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -140,13 +141,24 @@ int main(int argc, char* argv[]) {
     }
     if (!args.isEmpty()) {
         QStringList opened = args;
-        for (QString& arg : opened) {
-            if (arg.startsWith(QStringLiteral("lightplay://"))) {
-                arg = QUrl::fromPercentEncoding(
-                    arg.mid(12).toUtf8());
+        QStringList safe;
+        for (const QString& arg : opened) {
+            if (arg.startsWith(QStringLiteral("lightplay://"),
+                               Qt::CaseInsensitive)) {
+                const std::string target =
+                    lightplay::security::unwrapLightPlayProtocol(
+                        arg.toStdString());
+                if (!target.empty()) {
+                    safe.append(QString::fromStdString(target));
+                }
+            } else if (lightplay::security::isSafeMediaTarget(
+                           arg.toStdString())) {
+                safe.append(arg);
             }
         }
-        window.openFiles(opened);
+        if (!safe.isEmpty()) {
+            window.openFiles(safe);
+        }
     }
     return QApplication::exec();
 }

@@ -10,6 +10,8 @@
 #include "lightplay/subtitles/opensubtitles.hpp"
 #include "lightplay/subtitles/gemini_translate.hpp"
 #include "lightplay/net/update_check.hpp"
+#include "lightplay/security/security.hpp"
+#include "lightplay/resource/budgets.hpp"
 
 #include <QAction>
 #include <QActionGroup>
@@ -21,6 +23,7 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDirIterator>
+#include <QEvent>
 #include <QEventLoop>
 #include <QDockWidget>
 #include <QDragEnterEvent>
@@ -109,11 +112,10 @@ bool isZipFile(const QString& path) {
 // mpv archive://<archive>|<entry>: the archive path must be URL-escaped
 // for %, | and ~ (mpv manual / demux_libarchive mp_url_escape).
 QString archiveEntryUrl(const QString& archivePath, const QString& entry) {
-    QString escaped = QFileInfo(archivePath).absoluteFilePath();
-    escaped.replace(QLatin1Char('%'), QStringLiteral("%25"));
-    escaped.replace(QLatin1Char('|'), QStringLiteral("%7C"));
-    escaped.replace(QLatin1Char('~'), QStringLiteral("%7E"));
-    return QStringLiteral("archive://") + escaped + QLatin1Char('|') + entry;
+    // Both sides escaped; traversal/control entries rejected (core).
+    return QString::fromStdString(security::archiveEntryUrl(
+        QFileInfo(archivePath).absoluteFilePath().toStdString(),
+        entry.toStdString()));
 }
 
 
@@ -629,10 +631,7 @@ void MainWindow::buildMenus() {
             return;
         }
         const QString trimmed = proxy.trimmed();
-        if (!trimmed.isEmpty() &&
-            !trimmed.startsWith(QStringLiteral("http://")) &&
-            !trimmed.startsWith(QStringLiteral("https://")) &&
-            !trimmed.startsWith(QStringLiteral("socks5://"))) {
+        if (!security::validProxyUrl(trimmed.toStdString())) {
             showAlert(QMessageBox::Warning,
                       tr("Proxy must start with http://, https:// or socks5://"));
             return;
@@ -1506,7 +1505,8 @@ void MainWindow::addFolderToPlaylist(const QString& folder, bool playFirst) {
     QStringList found;
     QDirIterator iterator(folder, QDir::Files,
                           QDirIterator::Subdirectories);
-    while (iterator.hasNext()) {
+    while (iterator.hasNext() &&
+           found.size() < static_cast<int>(resource::kFolderScanMaxEntries)) {
         const QString path = iterator.next();
         if (isMediaFile(path)) {
             found.append(path);
@@ -1605,20 +1605,17 @@ void MainWindow::loadPlaylistFile(const QString& path) {
         showAlert(QMessageBox::Warning, tr("Could not read playlist: %1").arg(path));
         return;
     }
+    if (file.size() > static_cast<qint64>(resource::kPlaylistFileMaxBytes)) {
+        showAlert(QMessageBox::Warning, tr("Could not read playlist: %1").arg(path));
+        return;  // hostile/huge playlist cap
+    }
     const QDir baseDir = QFileInfo(path).absoluteDir();
     QStringList entries;
-    QTextStream stream(&file);
-    stream.setEncoding(QStringConverter::Utf8);
-    while (!stream.atEnd()) {
-        const QString line = stream.readLine().trimmed();
-        if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) {
-            continue;
-        }
-        QString entry = line;
-        if (line.startsWith(QStringLiteral("File"), Qt::CaseInsensitive) &&
-            line.contains(QLatin1Char('='))) {
-            entry = line.section(QLatin1Char('='), 1).trimmed();  // PLS format
-        }
+    // Core bounded parser: comments/#EXTVLCOPT ignored, unsafe
+    // schemes (lavfi:/fd:/file:/...) dropped, entry/line caps.
+    for (const std::string& raw : security::parsePlaylist(
+             file.readAll().toStdString(), resource::kPlaylistMaxEntries)) {
+        QString entry = QString::fromStdString(raw);
         if (!isUrl(entry) && QFileInfo(entry).isRelative()) {
             entry = baseDir.absoluteFilePath(entry);
         }
@@ -1643,6 +1640,9 @@ void MainWindow::savePlaylistFile(const QString& path) {
     stream.setEncoding(QStringConverter::Utf8);
     stream << "#EXTM3U\n";
     for (const QString& entry : playlist_) {
+        if (security::hasControlChars(entry.toStdString())) {
+            continue;  // newline would inject extra playlist entries
+        }
         stream << "#EXTINF:-1," << QFileInfo(entry).fileName() << "\n"
                << entry << "\n";
     }
@@ -1940,6 +1940,14 @@ void MainWindow::showEvent(QShowEvent* event) {
     ensurePlayerInitialised();
 }
 
+void MainWindow::changeEvent(QEvent* event) {
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange) {
+        // Minimised: throttle polling to 0.2 Hz, skip waveform work.
+        player_.setMinimised(isMinimized());
+    }
+}
+
 void MainWindow::closeEvent(QCloseEvent* event) {
     cancelPreAnalysis(false);
     saveResumePosition();
@@ -2072,8 +2080,10 @@ QString MainWindow::preAnalysisCachePath(const QString& path,
 bool MainWindow::loadPreAnalysisCache(
     const QString& cachePath, analysis::PreAnalysisResult& out) const {
     QFile file(cachePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return false;
+    if (!file.open(QIODevice::ReadOnly) ||
+        file.size() > static_cast<qint64>(
+                          resource::kAnalysisCacheFileMaxBytes)) {
+        return false;  // hostile cache size cap
     }
     QDataStream in(&file);
     in.setVersion(QDataStream::Qt_6_0);
@@ -2088,10 +2098,10 @@ bool MainWindow::loadPreAnalysisCache(
     double peak = 0.0;
     quint32 eventCount = 0;
     in >> duration >> dialogue >> peak >> eventCount;
-    if (in.status() != QDataStream::Ok || eventCount > 1000000u ||
+    if (in.status() != QDataStream::Ok ||
         !std::isfinite(duration) || duration <= 0.0 ||
         duration > 7.0 * 86400.0 || !std::isfinite(dialogue) ||
-        !std::isfinite(peak)) {
+        !std::isfinite(peak) || eventCount > 200000u) {
         return false;  // corrupt/hostile cache must never drive gain
     }
     out = analysis::PreAnalysisResult{};
@@ -2117,9 +2127,10 @@ bool MainWindow::loadPreAnalysisCache(
     double hopMs = 10.0;
     quint32 gainCount = 0;
     in >> hopMs >> gainCount;
-    if (in.status() != QDataStream::Ok || gainCount > 10000000u ||
-        !std::isfinite(hopMs) || hopMs < 1.0 || hopMs > 1000.0) {
-        return false;
+    if (in.status() != QDataStream::Ok ||
+        !security::validCacheCounts(duration, hopMs, eventCount,
+                                    gainCount, 0)) {
+        return false;  // counts must match duration (allocation gate)
     }
     out.gainCurve.hopMs = hopMs;
     out.gainCurve.gainDb.resize(gainCount);
@@ -2133,7 +2144,9 @@ bool MainWindow::loadPreAnalysisCache(
     }
     quint32 peakCount = 0;
     in >> peakCount;
-    if (in.status() != QDataStream::Ok || peakCount > 10000000u) {
+    if (in.status() != QDataStream::Ok ||
+        !security::validCacheCounts(duration, hopMs, eventCount,
+                                    gainCount, peakCount)) {
         return false;
     }
     out.peaks.resize(peakCount);
@@ -2173,6 +2186,29 @@ void MainWindow::savePreAnalysisCache(
     for (const auto& bucket : result.peaks) {
         out << bucket.minSample << bucket.maxSample << bucket.rms
             << bucket.loud;
+    }
+    file.close();
+    pruneAnalysisCache(QFileInfo(cachePath).absolutePath());
+}
+
+// Disk-cache budget (user rule: never large cache storage): total
+// analysis cache <= 64 MiB and <= 32 files, LRU (oldest mtime first).
+// Recompute is cheap (~2000x realtime), so eviction costs little.
+void MainWindow::pruneAnalysisCache(const QString& cacheDir) const {
+    QDir dir(cacheDir);
+    QFileInfoList files = dir.entryInfoList(
+        QStringList{QStringLiteral("*.bin")}, QDir::Files, QDir::Time);
+    // QDir::Time is newest first; reverse to oldest first for LRU.
+    std::reverse(files.begin(), files.end());
+    std::vector<std::uint64_t> sizes;
+    for (const QFileInfo& f : files) {
+        sizes.push_back(static_cast<std::uint64_t>(f.size()));
+    }
+    const std::size_t evict = resource::lruEvictCount(
+        sizes.data(), sizes.size(), resource::kDiskCacheTotalBytes,
+        resource::kDiskCacheMaxFiles);
+    for (std::size_t i = 0; i < evict; ++i) {
+        QFile::remove(files.at(static_cast<int>(i)).absoluteFilePath());
     }
 }
 
@@ -2618,10 +2654,17 @@ void MainWindow::ensureYtDlpThenOpen(const QString& url) {
                                   .arg(reply->errorString()));
                     return;
                 }
+                const QByteArray payload = reply->readAll();
+                if (payload.size() > static_cast<qint64>(
+                                         resource::kYtDlpDownloadMaxBytes)) {
+                    showAlert(QMessageBox::Warning,
+                              tr("yt-dlp download failed SHA-256 verification and was deleted."));
+                    return;  // oversized download: never written/run
+                }
                 const QString partPath = exePath + QStringLiteral(".part");
                 QFile part(partPath);
                 if (!part.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
-                    part.write(reply->readAll()) < 0) {
+                    part.write(payload) < 0) {
                     showAlert(QMessageBox::Warning,
                               tr("Could not save yt-dlp download."));
                     return;
@@ -2670,6 +2713,9 @@ void MainWindow::searchOnlineSubtitles() {
             return;
         }
         apiKey = apiKey.trimmed();
+        if (!security::validApiKey(apiKey.toStdString())) {
+            return;  // header-injection / junk key rejected
+        }
         settings.setValue(QStringLiteral("subtitles/openSubtitlesApiKey"),
                           apiKey);
     }
@@ -2783,6 +2829,12 @@ void MainWindow::searchOnlineSubtitles() {
                             .object()
                             .value("link")
                             .toString();
+                    if (!security::isHttpsUrl(link.toStdString())) {
+                        showAlert(QMessageBox::Warning,
+                                  tr("Subtitle download failed: %1")
+                                      .arg(tr("no download link")));
+                        return;  // server-supplied link: HTTPS only
+                    }
                     if (link.isEmpty()) {
                         showAlert(QMessageBox::Warning,
                                   tr("Subtitle download failed: %1")
@@ -2808,9 +2860,15 @@ void MainWindow::searchOnlineSubtitles() {
                                     QUuid::createUuid().toString(
                                         QUuid::WithoutBraces) +
                                     QStringLiteral(".srt");
+                                const QByteArray subData =
+                                    fileReply->readAll();
+                                if (subData.size() > static_cast<qint64>(
+                                        resource::kSubtitleDownloadMaxBytes)) {
+                                    return;  // subtitle size cap
+                                }
                                 QFile out(subPath);
                                 if (!out.open(QIODevice::WriteOnly) ||
-                                    out.write(fileReply->readAll()) < 0) {
+                                    out.write(subData) < 0) {
                                     return;
                                 }
                                 out.close();
@@ -2882,6 +2940,9 @@ void MainWindow::translateSpeechToArabic() {
             return;
         }
         apiKey = apiKey.trimmed();
+        if (!security::validApiKey(apiKey.toStdString())) {
+            return;  // header-injection / junk key rejected
+        }
         settings.setValue(QStringLiteral("subtitles/geminiApiKey"), apiKey);
     }
     QString model = settings
@@ -3132,8 +3193,16 @@ void MainWindow::checkForUpdates() {
     if (network_ == nullptr) {
         network_ = new QNetworkAccessManager(this);
     }
+    if (!security::isHttpsUrl(appcastUrl.toStdString())) {
+        showAlert(QMessageBox::Information,
+                  tr("No update feed is published yet, or the check failed: %1")
+                      .arg(tr("update feed must be HTTPS")));
+        return;  // MITM/downgrade defence
+    }
     showStatus(tr("Checking for updates..."));
     QNetworkRequest request{QUrl(appcastUrl)};
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setTransferTimeout(30000);
     QNetworkReply* reply = network_->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
@@ -3145,6 +3214,9 @@ void MainWindow::checkForUpdates() {
             return;
         }
         const QByteArray xml = reply->readAll();
+        if (xml.size() > static_cast<qint64>(resource::kAppcastMaxBytes)) {
+            return;
+        }
         const auto item = net::parseAppcast(std::string_view(
             xml.constData(), static_cast<std::size_t>(xml.size())));
         const QString current = QStringLiteral("0.1.0");

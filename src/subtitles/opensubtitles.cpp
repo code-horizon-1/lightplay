@@ -55,6 +55,18 @@ std::string percentEncode(std::string_view value) {
 
 std::string searchUrl(std::string_view query, std::string_view languages,
                       std::string_view movieHashHex) {
+    if (query.size() > 512 || languages.size() > 64) return {};
+    for (char c : languages) {
+        const bool ok = (c >= 'a' && c <= 'z') || c == '-' || c == ',';
+        if (!ok) return {};
+    }
+    if (!movieHashHex.empty()) {
+        if (movieHashHex.size() != 16) return {};
+        for (char c : movieHashHex) {
+            const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!ok) return {};
+        }
+    }
     if (query.empty() && movieHashHex.empty()) {
         return {};
     }

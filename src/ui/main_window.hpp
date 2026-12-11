@@ -50,6 +50,7 @@ public:
 
 protected:
     void showEvent(QShowEvent* event) override;
+    void changeEvent(QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
@@ -118,6 +119,7 @@ private:
                                                int audioTrackId) const;
     bool loadPreAnalysisCache(const QString& cachePath,
                               analysis::PreAnalysisResult& out) const;
+    void pruneAnalysisCache(const QString& cacheDir) const;
     void savePreAnalysisCache(const QString& cachePath,
                               const analysis::PreAnalysisResult& result) const;
 

@@ -43,6 +43,8 @@ add_library(lightplay_core STATIC
     src/archive/zip_listing.cpp
     src/tools/encode_job.cpp
     src/extras/extras.cpp
+    src/security/security.cpp
+    src/resource/budgets.cpp
 )
 add_library(LightPlay::core ALIAS lightplay_core)
 target_include_directories(lightplay_core PUBLIC
@@ -53,9 +55,27 @@ lightplay_enable_warnings(lightplay_core)
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+# Sanitizers on Linux CI (ASan+UBSan): the security/fuzz suite must run
+# instrumented. Default ON for GNU/Clang non-Windows; MSVC/Windows and
+# the shipped app are unaffected. Workflow file untouched: the Linux
+# job configures core+tests, so it picks this up automatically.
+if(NOT MSVC AND NOT WIN32)
+    option(LIGHTPLAY_ENABLE_SANITIZERS "ASan+UBSan for core+tests" ON)
+else()
+    option(LIGHTPLAY_ENABLE_SANITIZERS "ASan+UBSan for core+tests" OFF)
+endif()
+if(LIGHTPLAY_ENABLE_SANITIZERS AND NOT MSVC)
+    target_compile_options(lightplay_core PRIVATE
+        -fsanitize=address,undefined -fno-sanitize-recover=all)
+    target_link_options(lightplay_core INTERFACE
+        -fsanitize=address,undefined)
+endif()
+
 if(LIGHTPLAY_BUILD_TESTS)
     enable_testing()
-    add_executable(lightplay_core_tests tests/test_audio_core.cpp)
+    add_executable(lightplay_core_tests
+        tests/test_audio_core.cpp
+        tests/test_security.cpp)
     target_link_libraries(lightplay_core_tests PRIVATE LightPlay::core)
     lightplay_enable_warnings(lightplay_core_tests)
     add_test(NAME lightplay_core_tests COMMAND lightplay_core_tests)

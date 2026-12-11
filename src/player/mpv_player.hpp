@@ -170,6 +170,7 @@ public:
     void setYtDlpPath(const QString& path, const QString& jsRuntime);
     void setWebQualityHeight(int maxHeight);
 
+    void setMinimised(bool minimised);  // throttles event polling
     [[nodiscard]] double positionSeconds() const;
     [[nodiscard]] double durationSeconds() const;
     [[nodiscard]] bool isPaused() const;
@@ -201,6 +202,7 @@ private:
     double lastPosition_ = -1.0;
     double lastDuration_ = -1.0;
     bool lastPaused_ = true;
+    bool minimised_ = false;
 };
 
 } // namespace lightplay::player
