@@ -103,6 +103,8 @@ private:
     void savePreAnalysisCache(const QString& cachePath,
                               const analysis::PreAnalysisResult& result) const;
 
+    // Tools: transcode/trim/merge/GIF via second libmpv handle.
+    void runEncodeTool(int preset, bool mergePlaylist);
     void toggleFullscreen();
     void toggleMiniMode();
     void applySubtitleStyle();
@@ -174,6 +176,8 @@ private:
     double lastRidingGainDb_ = 0.0;
     QString subtitleCodepage_ = QStringLiteral("auto");
     QString httpProxy_;
+    std::shared_ptr<std::atomic<bool>> encodeCancel_;
+    QThread* encodeThread_ = nullptr;
 };
 
 } // namespace lightplay::ui
