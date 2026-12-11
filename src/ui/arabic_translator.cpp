@@ -12,6 +12,15 @@ struct Entry {
     const char* context;
     const char* source;
     const char* arabic;
+};
+
+// Every user-visible tr() string in the application, translated.
+// Coverage is verified by extracting tr() literals from the sources and
+// diffing against this table (see docs/FEATURE_PARITY.md); keep the two
+// in sync when adding strings. Embedded instead of a .qm file so the
+// build needs no LinguistTools/lrelease (not guaranteed by the CI Qt
+// install) and no translation file can go missing at deployment.
+const Entry kEntries[] = {
     {"lightplay::player::MpvPlayer", "Audio scan failed for: %1", "فشل مسح الصوت للملف: %1"},
     {"lightplay::ui::AudioSettingsPanel", "Pre-analyse whole file first (no scream ever reaches you)", "تحليل الملف كاملًا أولًا (لن يصلك أي صراخ أبدًا)"},
     {"lightplay::ui::MainWindow", "Analysing audio... %1%", "جارٍ تحليل الصوت... %1٪"},
@@ -31,15 +40,6 @@ struct Entry {
     {"lightplay::ui::MainWindow", "Windows-1256 (Arabic)", "Windows-1256 (العربية)"},
     {"lightplay::ui::MainWindow", "Audio scan failed for: %1", "فشل مسح الصوت للملف: %1"},
     {"lightplay::ui::MainWindow", "Enable pre-analysis to see the real waveform", "فعّل التحليل المسبق لرؤية الموجة الصوتية الحقيقية"},
-};
-
-// Every user-visible tr() string in the application, translated.
-// Coverage is verified by extracting tr() literals from the sources and
-// diffing against this table (see docs/FEATURE_PARITY.md); keep the two
-// in sync when adding strings. Embedded instead of a .qm file so the
-// build needs no LinguistTools/lrelease (not guaranteed by the CI Qt
-// install) and no translation file can go missing at deployment.
-const Entry kEntries[] = {
     {"QObject", "Fast, lightweight Windows 10 video player with precise audio control and a fixed sound ceiling.", "مشغّل فيديو سريع وخفيف لويندوز 10، بتحكّم دقيق في الصوت وسقف صوت ثابت."},
     {"QObject", "Media file or stream URL to open.", "ملف وسائط أو رابط بث لفتحه."},
     {"QObject", "Open a separate instance instead of forwarding to the running one.", "فتح نسخة منفصلة بدل تمرير الملف إلى النسخة العاملة."},
