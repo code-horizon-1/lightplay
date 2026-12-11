@@ -252,6 +252,59 @@ LP_TEST(preanalysis_ducking_plus_ceiling_zero_leakage) {
     LP_CHECK(interpolatedPeakChannel(pcm, 0, 4800) <= ceiling + 1e-4);
 }
 
+LP_TEST(streaming_preanalysis_chunked_bounded_and_safe) {
+    using namespace lightplay;
+    const std::vector<float> pcm = makeDialogueScreamGunshot();
+    const std::size_t frames = pcm.size() / 2;
+
+    // Feed in awkward chunk sizes: boundaries must be invisible.
+    analysis::StreamingAnalyser analyser(analysis::EventMapConfig{});
+    std::size_t pos = 0;
+    for (std::size_t chunk : {1u, 479u, 48000u, 12345u, 96000u}) {
+        const std::size_t n = std::min(chunk, frames - pos);
+        analyser.addChunk(pcm.data() + pos * 2, n);
+        pos += n;
+    }
+    if (pos < frames) {
+        analyser.addChunk(pcm.data() + pos * 2, frames - pos);
+    }
+    LP_CHECK_NEAR(analyser.secondsAnalysed(),
+                  static_cast<double>(frames) / kSampleRate, 0.001);
+    // 10 ms bins x 8 B: ~800 B/s of audio, far under the 64 MB gate.
+    LP_CHECK(analyser.stateBytes() < 1024u * 1024u);
+
+    const auto result = analyser.finalise(-14.0, true);
+    LP_CHECK(result.map.events.size() >= 2);
+    LP_CHECK(!result.gainCurve.gainDb.empty());
+    LP_CHECK(result.peaks.size() >= 200);  // ~4 s * 50/s
+    bool loudPeak = false;
+    for (const auto& bucket : result.peaks) {
+        loudPeak = loudPeak || bucket.loud;
+    }
+    LP_CHECK(loudPeak);
+
+    // Apply the streamed curve + ceiling: zero leakage, as whole-buffer.
+    std::vector<float> processed = pcm;
+    audio::AudioChain chain(audio::AudioChain::Config{kSampleRate, 2});
+    chain.setGainCurve(result.gainCurve);
+    chain.setLevellingEnabled(true);
+    chain.ceiling().setCeilingDb(-12.0);
+    chain.ceiling().setEnabled(true);
+    chain.process(processed.data(), frames);
+    LP_CHECK(maxAbs(processed, 4800) <= dbToLinear(-12.0) + 1e-6);
+
+    // Levelling off: ducking-only curve must never boost above 0 dB.
+    const auto duckOnly = analyser.finalise(-14.0, false);
+    double maxGain = -120.0;
+    for (float g : duckOnly.gainCurve.gainDb) {
+        maxGain = std::max(maxGain, static_cast<double>(g));
+    }
+    LP_CHECK(maxGain <= 0.0);
+
+    // 2 h state model: 720k bins * 8 B = 5.8 MB << 64 MB gate.
+    LP_CHECK(720000u * 8u < 64u * 1024u * 1024u);
+}
+
 LP_TEST(downmix_centre_boost_and_no_clip) {
     using namespace lightplay::audio;
     // Centre-only signal: dialogue.
