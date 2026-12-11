@@ -1,0 +1,86 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(LightPlay
+    VERSION 0.1.0
+    DESCRIPTION "Fast, lightweight Windows 10 video player with precise audio control"
+    LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(LIGHTPLAY_BUILD_UI "Build the Qt Widgets application" ON)
+option(LIGHTPLAY_BUILD_TESTS "Build unit tests" ON)
+option(LIGHTPLAY_WITH_LIBMPV "Enable libmpv playback backend (runtime-loaded DLL)" ON)
+
+include(cmake/LightPlayWarnings.cmake)
+include(GNUInstallDirs)
+
+# ---------------------------------------------------------------------------
+# Audio/analysis/waveform core: engine-independent, zero Qt/libmpv dependency.
+# This is the part that carries the never-exceed ceiling guarantee, so it is
+# testable on any platform with no downloads.
+# ---------------------------------------------------------------------------
+add_library(lightplay_core STATIC
+    src/audio/biquad.cpp
+    src/audio/equalizer.cpp
+    src/audio/limiter.cpp
+    src/audio/loudness.cpp
+    src/audio/downmix.cpp
+    src/audio/audio_chain.cpp
+    src/analysis/event_map.cpp
+    src/waveform/peaks.cpp
+)
+add_library(LightPlay::core ALIAS lightplay_core)
+target_include_directories(lightplay_core PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+lightplay_enable_warnings(lightplay_core)
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+if(LIGHTPLAY_BUILD_TESTS)
+    enable_testing()
+    add_executable(lightplay_core_tests tests/test_audio_core.cpp)
+    target_link_libraries(lightplay_core_tests PRIVATE LightPlay::core)
+    lightplay_enable_warnings(lightplay_core_tests)
+    add_test(NAME lightplay_core_tests COMMAND lightplay_core_tests)
+endif()
+
+# ---------------------------------------------------------------------------
+# Qt Widgets application (Windows target; also builds on Linux for dev)
+# ---------------------------------------------------------------------------
+if(LIGHTPLAY_BUILD_UI)
+    find_package(Qt6 6.5 COMPONENTS Widgets QUIET)
+    if(Qt6_FOUND)
+        set(CMAKE_AUTOMOC ON)
+        add_executable(LightPlay WIN32
+            src/app/main.cpp
+            src/ui/main_window.cpp
+            src/ui/waveform_widget.cpp
+            src/ui/audio_settings_panel.cpp
+            src/ui/theme.cpp
+            src/player/mpv_player.cpp
+        )
+        target_include_directories(LightPlay PRIVATE src)
+        target_link_libraries(LightPlay PRIVATE LightPlay::core Qt6::Widgets)
+        if(LIGHTPLAY_WITH_LIBMPV)
+            target_compile_definitions(LightPlay PRIVATE LIGHTPLAY_WITH_LIBMPV=1)
+        endif()
+        lightplay_enable_warnings(LightPlay)
+        install(TARGETS LightPlay RUNTIME DESTINATION .)
+    else()
+        message(WARNING
+            "Qt6 Widgets not found: building core library and tests only. "
+            "Install Qt 6.12.x to build the application.")
+    endif()
+endif()
+
+install(TARGETS lightplay_core ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
