@@ -19,7 +19,7 @@ place; new files are added only when a feature genuinely needs one.
 | Subtitles incl. dual, delay, styling (optional/off) | libmpv/libass via `MpvPlayer` | 1–2 | Tracks/dual/delay/visibility/size + styling UI (colour/outline/position/bold/font/ASS-override) done; online search todo |
 | Tools: transcode / merge / trim / GIF | FFmpeg job UI | 2 | Todo |
 | Web player servers in-program | yt-dlp resolver tier + direct HLS/DASH | 2 | Direct URL/HLS done; resolver tier todo; DRM honestly excluded |
-| Arabic UI + RTL | `src/ui/arabic_translator.*`, Language menu | 1 | Done 2026-12-11: 187/187 strings, embedded translator, media controls stay LTR by design |
+| Arabic UI + RTL | `src/ui/arabic_translator.*`, Language menu | 1 | Done 2026-12-11: 194/194 unique strings, embedded translator, media controls stay LTR by design |
 | Speech → Arabic text translation (API) | Gemini client, chunking, timing repair | 3 | Designed |
 | Learn burned-in subtitle style | OCR extraction + few-shot style/glossary | 3 | Designed |
 | Shell: associations, context menu, protocol | installer + shell extension | 2 | Todo (Default Apps UX, no hash hacking) |
@@ -92,6 +92,6 @@ disk ~11 MB (whole-file WAV would be ~1.4 GB/2 h) and each segment is
 streamed into `StreamingAnalyser` in <=1 MB reads then deleted.
 Analyser state is 10 ms bins (peak+energy): 720k bins/2 h ~5.8 MB,
 inside the 64 MB gate; gunshot peaks survive exactly (max, not mean).
-Cache: CacheLocation/lightplay-analysis/<sha1(path|size|mtime|ceiling|
-levelling)>.bin (versioned, bounds-checked on load). Playback pauses
+Cache: CacheLocation/lightplay-analysis/<sha1(path|size|mtime|track|
+ceilingOn|ceiling|levelling)>.bin (v2, bounds/finiteness-checked on load). Playback pauses
 during first scan and resumes after; cache hits apply instantly.
