@@ -144,8 +144,22 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
     // profile, no on-screen controller (we draw our own chrome), no
     // default key bindings (the app owns the keyboard).
     setOption("wid", QString::number(wid).toUtf8().constData());
-    setOption("hwdec", "d3d11va");
+    setOption("hwdec", "d3d11va,d3d11va-copy,no");  // explicit fallback chain
     setOption("vo", "gpu-next");
+#ifdef Q_OS_WIN
+    setOption("gpu-api", "d3d11");  // HDR-stable path (mpv #13899, 2024-04-16)
+#endif
+    // Bluetooth headset safety (2026-12-11): follow Windows default in
+    // WASAPI shared mode, never exclusive by default (freeze/format
+    // rejection, mpv #11600 2023-04-16), never open a microphone.
+    setOption("audio-device", "auto");
+    setOption("audio-exclusive", "no");
+    // Network drop: reconnect with bounded delay instead of silent EOF.
+    setOption("network-timeout", "10");
+    setOption("stream-lavf-o",
+              "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+    setOption("cache-pause", "yes");
+    setOption("cache-pause-wait", "2");
     setOption("profile", "fast");
     setOption("osc", "no");
     setOption("config", "no");  // no mpv.conf/script injection surface

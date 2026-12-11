@@ -1,6 +1,7 @@
 #include "lightplay/security/security.hpp"
 #include <algorithm>
 #include <cctype>
+#include <limits>
 #include <cmath>
 #include <cstdio>
 namespace lightplay::security {
@@ -76,6 +77,8 @@ bool hasControlChars(std::string_view s) noexcept {
 }
 
 bool isSafeMediaTarget(std::string_view t) {
+    if (hasControlChars(t)) return false;  // even at the edges: trim
+    // must not launder a control-char target into a "safe" one
     t = trim(t);
     if (t.empty() || t.size() > 8192 || hasControlChars(t)) return false;
     if (t.front() == '-') return false;  // option injection
@@ -268,7 +271,17 @@ std::string sanitizeSubtitleText(std::string_view text, std::size_t maxChars) {
             if (i < text.size()) ++i;
             continue;
         }
-        if (static_cast<unsigned char>(c) < 0x20 && c != '\n' && c != '\t') {
+        if (c == '{' || c == '}') {  // lone ASS braces never survive
+            ++i;
+            continue;
+        }
+        if (c == '\t') {
+            out += ' ';
+            ++i;
+            continue;
+        }
+        if ((static_cast<unsigned char>(c) < 0x20 && c != '\n') ||
+            static_cast<unsigned char>(c) == 0x7F) {
             ++i;
             continue;
         }
@@ -361,7 +374,10 @@ bool validCacheCounts(double duration, double hopMs, std::uint64_t events,
 }
 
 std::string safeNumber(double value, double lo, double hi, int decimals) {
-    if (!std::isfinite(value)) value = 0.0;
+    if (std::isnan(value)) value = 0.0;
+    if (value == std::numeric_limits<double>::infinity()) value = hi;
+    if (value == -std::numeric_limits<double>::infinity()) value = lo;
+    if (!std::isfinite(lo) || !std::isfinite(hi) || lo > hi) { lo = -1.0; hi = 1.0; }
     value = std::clamp(value, lo, hi);
     decimals = std::clamp(decimals, 0, 6);
     char buf[64];

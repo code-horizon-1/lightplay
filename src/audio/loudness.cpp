@@ -13,11 +13,12 @@ double clampd(double v, double lo, double hi) noexcept {
 } // namespace
 
 double GainCurve::gainDbAt(double timeSeconds) const noexcept {
-    if (gainDb.empty()) {
-        return 0.0;
+    if (gainDb.empty() || !std::isfinite(hopMs) || hopMs <= 0.0) {
+        return gainDb.empty() ? 0.0
+                              : (std::isfinite(gainDb.front()) ? gainDb.front() : 0.0);
     }
-    if (timeSeconds <= 0.0) {
-        return gainDb.front();
+    if (!std::isfinite(timeSeconds) || timeSeconds <= 0.0) {
+        return std::isfinite(gainDb.front()) ? gainDb.front() : 0.0;
     }
     const double pos = timeSeconds * 1000.0 / hopMs;
     const std::size_t idx = static_cast<std::size_t>(pos);
@@ -25,19 +26,28 @@ double GainCurve::gainDbAt(double timeSeconds) const noexcept {
         return gainDb.back();
     }
     const double frac = pos - static_cast<double>(idx);
-    return gainDb[idx] * (1.0 - frac) + gainDb[idx + 1] * frac;
+    const double a = std::isfinite(gainDb[idx]) ? gainDb[idx] : 0.0;
+    const double b = std::isfinite(gainDb[idx + 1]) ? gainDb[idx + 1] : 0.0;
+    return a * (1.0 - frac) + b * frac;
 }
 
 std::vector<float> shortTermLoudnessDb(const float* interleaved, std::size_t frames,
                                        const LevellingConfig& config) {
     std::vector<float> out;
-    if (interleaved == nullptr || frames == 0 || config.channels == 0) {
+    if (interleaved == nullptr || frames == 0 || config.channels == 0 ||
+        config.channels > 64 || !std::isfinite(config.sampleRateHz) ||
+        config.sampleRateHz <= 0.0) {
         return out;
     }
+    const double rate = std::clamp(config.sampleRateHz, 1000.0, 384000.0);
+    const double hopMs = std::isfinite(config.hopMs)
+                             ? std::clamp(config.hopMs, 0.1, 10000.0) : 10.0;
+    const double windowMs = std::isfinite(config.windowMs)
+                                ? std::clamp(config.windowMs, hopMs, 60000.0) : 400.0;
     const std::size_t hop = static_cast<std::size_t>(
-        std::max(1.0, std::round(config.hopMs * config.sampleRateHz / 1000.0)));
+        std::max(1.0, std::round(hopMs * rate / 1000.0)));
     const std::size_t window = static_cast<std::size_t>(
-        std::max(1.0, std::round(config.windowMs * config.sampleRateHz / 1000.0)));
+        std::max(1.0, std::round(windowMs * rate / 1000.0)));
     const std::size_t hops = (frames + hop - 1) / hop;
     out.reserve(hops);
 
@@ -83,15 +93,16 @@ double programmeLoudnessDb(const std::vector<float>& shortTermDb,
     std::vector<float> active;
     active.reserve(shortTermDb.size());
     for (float db : shortTermDb) {
-        if (db > -70.0f) {  // absolute gate, BS.1770 style
-            active.push_back(db);
+        if (std::isfinite(db) && db > -70.0f) {  // absolute gate, BS.1770 style
+            active.push_back(std::min(db, 30.0f));
         }
     }
     if (active.empty()) {
         return -70.0;
     }
     std::sort(active.begin(), active.end());
-    const double rank = clampd(percentile, 0.0, 100.0) / 100.0 *
+    const double rank = clampd(std::isfinite(percentile) ? percentile : 60.0,
+                               0.0, 100.0) / 100.0 *
                         static_cast<double>(active.size() - 1);
     const std::size_t lo = static_cast<std::size_t>(rank);
     const std::size_t hi = std::min(active.size() - 1, lo + 1);
@@ -102,7 +113,18 @@ double programmeLoudnessDb(const std::vector<float>& shortTermDb,
 GainCurve computeLevellingCurve(const float* interleaved, std::size_t frames,
                                 const LevellingConfig& config) {
     GainCurve curve;
-    curve.hopMs = config.hopMs;
+    curve.hopMs = std::isfinite(config.hopMs)
+                      ? std::clamp(config.hopMs, 0.1, 10000.0) : 10.0;
+    const double target = std::isfinite(config.targetLoudnessDb)
+                              ? std::clamp(config.targetLoudnessDb, -60.0, 0.0) : -23.0;
+    const double maxBoost = std::isfinite(config.maxBoostDb)
+                                ? std::clamp(config.maxBoostDb, 0.0, 24.0) : 12.0;
+    const double maxCut = std::isfinite(config.maxCutDb)
+                              ? std::clamp(config.maxCutDb, -60.0, 0.0) : -24.0;
+    const double attackMs = std::isfinite(config.attackMs)
+                                ? std::clamp(config.attackMs, 1.0, 10000.0) : 250.0;
+    const double releaseMs = std::isfinite(config.releaseMs)
+                                 ? std::clamp(config.releaseMs, 1.0, 30000.0) : 800.0;
     const std::vector<float> loudness = shortTermLoudnessDb(interleaved, frames, config);
     if (loudness.empty()) {
         return curve;
@@ -117,19 +139,16 @@ GainCurve computeLevellingCurve(const float* interleaved, std::size_t frames,
         if (loudness[i] <= -70.0f) {
             desired[i] = 0.0;  // silence: do not boost hiss
         } else {
-            desired[i] = clampd(config.targetLoudnessDb - loudness[i],
-                                config.maxCutDb, config.maxBoostDb);
+            desired[i] = clampd(target - loudness[i], maxCut, maxBoost);
         }
     }
-    const double attackCoeff =
-        1.0 - std::exp(-config.hopMs / std::max(1.0, config.attackMs));
-    const double releaseCoeff =
-        1.0 - std::exp(-config.hopMs / std::max(1.0, config.releaseMs));
+    const double attackCoeff = 1.0 - std::exp(-curve.hopMs / attackMs);
+    const double releaseCoeff = 1.0 - std::exp(-curve.hopMs / releaseMs);
 
     // Backward pass: pre-duck before loud sections.
     for (std::size_t i = loudness.size() - 1; i-- > 0;) {
         const double allowed = desired[i + 1] + (0.0 - desired[i + 1]) * 0.0 +
-                               config.hopMs / std::max(1.0, config.attackMs) * 24.0;
+                               curve.hopMs / attackMs * 24.0;
         if (desired[i] > allowed) {
             desired[i] = std::max(desired[i + 1], allowed);
         }
@@ -146,10 +165,13 @@ GainCurve computeLevellingCurve(const float* interleaved, std::size_t frames,
 void applyGainCurve(float* interleaved, std::size_t frames, std::size_t channels,
                     double sampleRateHz, const GainCurve& curve,
                     double startTimeSeconds) noexcept {
-    if (interleaved == nullptr || channels == 0 || curve.gainDb.empty() ||
-        !(sampleRateHz > 0.0)) {
+    if (interleaved == nullptr || channels == 0 || channels > 64 ||
+        curve.gainDb.empty() || !std::isfinite(sampleRateHz) ||
+        sampleRateHz <= 0.0 || !std::isfinite(curve.hopMs) || curve.hopMs <= 0.0) {
         return;
     }
+    sampleRateHz = std::clamp(sampleRateHz, 1000.0, 384000.0);
+    if (!std::isfinite(startTimeSeconds)) startTimeSeconds = 0.0;
     // Gain is defined per hop (10 ms); interpolate the linear gain across
     // each hop with one multiply-add per frame. The previous pow() per
     // frame was the single most expensive line in the whole audio chain

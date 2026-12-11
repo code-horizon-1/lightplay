@@ -1,5 +1,6 @@
 #include "lightplay/audio/downmix.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace lightplay::audio {
@@ -24,9 +25,12 @@ std::vector<float> downmixToStereo(const float* interleaved, std::size_t frames,
     if (interleaved == nullptr) {
         return out;
     }
-    const double centre = dbToLinear(-3.0 + config.centreBoostDb);
+    const auto saneDb = [](double v, double fallback, double lo, double hi) {
+        return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
+    };
+    const double centre = dbToLinear(-3.0 + saneDb(config.centreBoostDb, 0.0, -24.0, 24.0));
     const double surround = dbToLinear(-3.0);
-    const double lfe = dbToLinear(config.lfeGainDb);
+    const double lfe = dbToLinear(saneDb(config.lfeGainDb, -12.0, -60.0, 12.0));
     // Normalisation: worst case every channel full scale, in phase.
     double norm = 1.0;
     if (config.layout == ChannelLayout::FivePointOne) {

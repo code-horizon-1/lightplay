@@ -62,9 +62,17 @@
 #include <QTimer>
 #include <QUuid>
 #include <QApplication>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QUrl>
 #include <QVBoxLayout>
 
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -262,6 +270,19 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(&player_, &player::MpvPlayer::pausedChanged, this,
             [this](bool paused) {
                 playPauseButton_->setText(paused ? tr("Play") : tr("Pause"));
+            });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this,
+            [this](QScreen*) {
+                // Display/HDMI unplug: never leave the window off-screen.
+                if (QScreen* screen = QGuiApplication::primaryScreen()) {
+                    const QRect avail = screen->availableGeometry();
+                    if (!avail.intersects(frameGeometry())) {
+                        resize(std::min(width(), avail.width()),
+                               std::min(height(), avail.height()));
+                        move(avail.topLeft());
+                    }
+                }
+                if (isFullScreen()) showNormal();
             });
     connect(&player_, &player::MpvPlayer::fileLoaded, this, [this] {
         rebuildTrackMenus();
@@ -1946,6 +1967,31 @@ void MainWindow::changeEvent(QEvent* event) {
         // Minimised: throttle polling to 0.2 Hz, skip waveform work.
         player_.setMinimised(isMinimized());
     }
+}
+
+bool MainWindow::nativeEvent(const QByteArray& eventType, void* message,
+                             qintptr* result) {
+#ifdef Q_OS_WIN
+    // Sleep/hibernate: pause + save before suspend; on wake stay paused
+    // (never blast audio, Bluetooth endpoint may have changed).
+    if (eventType == "windows_generic_MSG" && message != nullptr) {
+        const auto* msg = static_cast<const MSG*>(message);
+        if (msg->message == WM_POWERBROADCAST) {
+            if (msg->wParam == PBT_APMSUSPEND) {
+                player_.pause();
+                saveResumePosition();
+                saveSettings();
+            } else if (msg->wParam == PBT_APMRESUMEAUTOMATIC ||
+                       msg->wParam == PBT_APMRESUMESUSPEND) {
+                player_.pause();
+                showStatus(tr("Resumed from sleep - press Play to continue"));
+            }
+        }
+    }
+#else
+    Q_UNUSED(eventType); Q_UNUSED(message);
+#endif
+    return QMainWindow::nativeEvent(eventType, message, result);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {

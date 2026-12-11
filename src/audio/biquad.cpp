@@ -10,10 +10,14 @@ constexpr double kPi = 3.14159265358979323846;
 
 BiquadCoefficients designBiquad(FilterType type, double sampleRateHz, double frequencyHz,
                                 double q, double gainDb) noexcept {
-    if (!(sampleRateHz > 0.0) || !(frequencyHz > 0.0) ||
+    if (!std::isfinite(sampleRateHz) || !std::isfinite(frequencyHz) ||
+        !std::isfinite(q) || !std::isfinite(gainDb) ||
+        !(sampleRateHz > 0.0) || !(frequencyHz > 0.0) ||
         frequencyHz >= sampleRateHz * 0.5 || !(q > 0.0)) {
         return {};
     }
+    q = std::clamp(q, 0.01, 100.0);
+    gainDb = std::clamp(gainDb, -60.0, 60.0);
     if (gainDb == 0.0 && type != FilterType::LowPass &&
         type != FilterType::HighPass) {
         return {};  // exact identity: flat EQ bands cost nothing
@@ -76,7 +80,9 @@ BiquadCoefficients designBiquad(FilterType type, double sampleRateHz, double fre
 
 double magnitudeDb(const BiquadCoefficients& c, double sampleRateHz,
                    double frequencyHz) noexcept {
-    if (!(sampleRateHz > 0.0) || frequencyHz < 0.0 ||
+    if (!std::isfinite(sampleRateHz) || !std::isfinite(frequencyHz) ||
+        !std::isfinite(c.b0 + c.b1 + c.b2 + c.a1 + c.a2) ||
+        !(sampleRateHz > 0.0) || frequencyHz < 0.0 ||
         frequencyHz >= sampleRateHz * 0.5) {
         return 0.0;
     }
@@ -91,10 +97,10 @@ double magnitudeDb(const BiquadCoefficients& c, double sampleRateHz,
     const double denIm = -(c.a1 * sinW + c.a2 * sin2W);
     const double num = numRe * numRe + numIm * numIm;
     const double den = denRe * denRe + denIm * denIm;
-    if (den <= 0.0) {
+    if (!(den > 0.0) || !std::isfinite(num / den)) {
         return 0.0;
     }
-    return 10.0 * std::log10(num / den);
+    return std::clamp(10.0 * std::log10(num / den), -200.0, 200.0);
 }
 
 Biquad::Biquad(std::size_t channels) : channels_(channels), state_(channels) {}
@@ -105,7 +111,11 @@ void Biquad::setChannels(std::size_t channels) {
 }
 
 void Biquad::setTargetCoefficients(const BiquadCoefficients& target) noexcept {
-    target_ = target;
+    const auto sane = [](double v, double fallback) {
+        return std::isfinite(v) ? std::clamp(v, -100.0, 100.0) : fallback;
+    };
+    target_ = {sane(target.b0, 1.0), sane(target.b1, 0.0), sane(target.b2, 0.0),
+               sane(target.a1, 0.0), sane(target.a2, 0.0)};
 }
 
 void Biquad::snapToTarget() noexcept { live_ = target_; }
@@ -140,8 +150,8 @@ void Biquad::process(float* interleaved, std::size_t frames) noexcept {
         }
         return;
     }
-    const double smooth = smoothingSamples_ > 0.0
-                              ? 1.0 - std::exp(-1.0 / smoothingSamples_)
+    const double smooth = (std::isfinite(smoothingSamples_) && smoothingSamples_ > 0.0)
+                              ? 1.0 - std::exp(-1.0 / std::min(smoothingSamples_, 1e7))
                               : 1.0;
     // Glide live coefficients toward the target (zipper guard), snapping
     // once close: an asymptotic glide never reaches exact equality, so
@@ -163,8 +173,13 @@ void Biquad::process(float* interleaved, std::size_t frames) noexcept {
         } else {
             const double framesToSettle =
                 std::log(1e-9 / maxDiff) / std::log(1.0 - smooth);
-            glideFrames = static_cast<std::size_t>(
-                std::clamp(framesToSettle, 1.0, static_cast<double>(frames)));
+            // Chunk-boundary invisibility: only snap when the settle
+            // point falls inside THIS block. Clamping to `frames` and
+            // then snapping made small blocks settle instantly while
+            // one big block glided (round-2 violent test).
+            glideFrames = framesToSettle <= static_cast<double>(frames)
+                ? static_cast<std::size_t>(std::max(1.0, framesToSettle))
+                : frames + 1;  // glide whole block, do not snap yet
         }
     }
     const std::size_t glideEnd = std::min(glideFrames, frames);

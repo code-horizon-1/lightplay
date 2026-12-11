@@ -10,7 +10,7 @@ namespace {
 constexpr char kMagic[4] = {'L', 'P', 'W', '1'};
 
 std::int16_t toInt16(float v) noexcept {
-    const float clamped = std::clamp(v, -1.0f, 1.0f);
+    const float clamped = std::isfinite(v) ? std::clamp(v, -1.0f, 1.0f) : 0.0f;
     return static_cast<std::int16_t>(std::lround(clamped * 32767.0f));
 }
 float fromInt16(std::int16_t v) noexcept {
@@ -39,14 +39,20 @@ std::vector<PeakBucket> computePeaks(const float* interleaved, std::size_t frame
                                      const PeaksConfig& config) {
     std::vector<PeakBucket> out;
     if (interleaved == nullptr || frames == 0 || config.channels == 0 ||
+        config.channels > 64 || !std::isfinite(config.sampleRateHz) ||
+        config.sampleRateHz <= 0.0 || !std::isfinite(config.bucketsPerSecond) ||
         config.bucketsPerSecond <= 0.0) {
         return out;
     }
+    const double rate = std::clamp(config.sampleRateHz, 1000.0, 384000.0);
+    const double bps = std::clamp(config.bucketsPerSecond, 0.1, 10000.0);
     const std::size_t bucketFrames = static_cast<std::size_t>(std::max(
-        1.0, std::round(config.sampleRateHz / config.bucketsPerSecond)));
+        1.0, std::round(rate / bps)));
     const std::size_t buckets = (frames + bucketFrames - 1) / bucketFrames;
     out.resize(buckets);
-    const double loudLinear = std::pow(10.0, config.loudThresholdDb / 20.0);
+    const double loudLinear = std::pow(10.0,
+        (std::isfinite(config.loudThresholdDb)
+             ? std::clamp(config.loudThresholdDb, -120.0, 0.0) : -9.0) / 20.0);
 
     for (std::size_t b = 0; b < buckets; ++b) {
         const std::size_t begin = b * bucketFrames;
@@ -57,7 +63,8 @@ std::vector<PeakBucket> computePeaks(const float* interleaved, std::size_t frame
         std::size_t count = 0;
         for (std::size_t f = begin; f < end; ++f) {
             for (std::size_t ch = 0; ch < config.channels; ++ch) {
-                const float s = interleaved[f * config.channels + ch];
+                const float raw = interleaved[f * config.channels + ch];
+                const float s = std::isfinite(raw) ? raw : 0.0f;
                 minSample = std::min(minSample, s);
                 maxSample = std::max(maxSample, s);
                 sumSquares += static_cast<double>(s) * s;
@@ -81,7 +88,9 @@ std::vector<std::uint8_t> serialisePeaks(const std::vector<PeakBucket>& peaks,
     out.reserve(16 + peaks.size() * 6);
     out.insert(out.end(), kMagic, kMagic + 4);
     appendU32(out, static_cast<std::uint32_t>(peaks.size()));
-    appendU32(out, static_cast<std::uint32_t>(std::lround(bucketsPerSecond * 100.0)));
+    const double rate = std::isfinite(bucketsPerSecond)
+                            ? std::clamp(bucketsPerSecond, 0.0, 10000.0) : 50.0;
+    appendU32(out, static_cast<std::uint32_t>(std::lround(rate * 100.0)));
     appendU32(out, 0);  // reserved
     for (const PeakBucket& p : peaks) {
         const std::int16_t values[3] = {toInt16(p.minSample), toInt16(p.maxSample),
