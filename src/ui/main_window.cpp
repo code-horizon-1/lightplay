@@ -6,6 +6,8 @@
 
 #include "lightplay/archive/zip_listing.hpp"
 #include "lightplay/tools/encode_job.hpp"
+#include "lightplay/net/ytdlp_resolver.hpp"
+#include "lightplay/subtitles/opensubtitles.hpp"
 
 #include <QAction>
 #include <QActionGroup>
@@ -29,7 +31,13 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QMimeData>
 #include <QProgressBar>
 #include <QProgressDialog>
@@ -107,8 +115,10 @@ QString archiveEntryUrl(const QString& archivePath, const QString& entry) {
 // Stream one dumped WAV segment into the analyser in bounded chunks.
 // Supports PCM 16/24/32-bit int and 32-bit float, incl. WAVE_FORMAT_
 // EXTENSIBLE (ao=pcm writes plain WAV; format tag read from fmt chunk).
-bool feedWavSegment(QFile& file, analysis::StreamingAnalyser& analyser,
-                    std::size_t& channelsOut, double& sampleRateOut) {
+bool feedWavSegment(
+    QFile& file,
+    const std::function<void(const float*, std::size_t)>& sink,
+    std::size_t& channelsOut, double& sampleRateOut) {
     const auto readExact = [&file](char* dst, qint64 n) {
         return file.read(dst, n) == n;
     };
@@ -192,7 +202,7 @@ bool feedWavSegment(QFile& file, analysis::StreamingAnalyser& analyser,
                     }
                     pcm[i] = value;
                 }
-                analyser.addChunk(pcm.data(), frames);
+                sink(pcm.data(), frames);
             }
             return true;
         } else {
@@ -213,6 +223,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     loadSettings();
     audioPanel_->setPreAnalysisEnabled(
         QSettings().value(QStringLiteral("audio/preAnalysis"), false).toBool());
+    audioPanel_->setRealtimeEnabled(
+        QSettings().value(QStringLiteral("audio/realtime"), false).toBool());
 
     connect(&player_, &player::MpvPlayer::positionChanged, this,
             [this](double seconds) {
@@ -221,6 +233,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                         static_cast<int>(seconds / durationSeconds_ * 10000.0));
                 }
                 waveform_->setPositionSeconds(seconds);
+                playheadSeconds_.store(seconds);
                 updateRidingGain(seconds);
                 updateTimeLabel();
                 const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -235,6 +248,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 waveform_->setDurationSeconds(seconds);
                 if (seconds > 0.0) {
                     maybeStartPreAnalysis();  // duration may arrive late
+                    maybeStartRealtime();
                 }
                 updateTimeLabel();
             });
@@ -245,6 +259,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(&player_, &player::MpvPlayer::fileLoaded, this, [this] {
         rebuildTrackMenus();
         maybeStartPreAnalysis();
+        maybeStartRealtime();
         if (pendingResumeSeconds_ > 1.0) {
             player_.seekSeconds(pendingResumeSeconds_);
             showStatus(tr("Resumed at %1").arg(formatTime(pendingResumeSeconds_)));
@@ -285,6 +300,17 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                     audioPanel_->setPreAnalysisStatus(QString());
                 }
             });
+    connect(audioPanel_, &AudioSettingsPanel::realtimeToggled, this,
+            [this](bool enabled) {
+                QSettings().setValue(QStringLiteral("audio/realtime"), enabled);
+                if (enabled) {
+                    maybeStartRealtime();
+                } else {
+                    cancelRealtime();
+                    player_.setRidingGainDb(0.0);
+                    lastRidingGainDb_ = 0.0;
+                }
+            });
     connect(waveform_, &WaveformWidget::seekRequested, this,
             [this](double seconds) { player_.seekSeconds(seconds); });
 }
@@ -296,6 +322,10 @@ MainWindow::~MainWindow() {
     cancelPreAnalysis(false);
     if (scanThread_ != nullptr && scanThread_->isRunning()) {
         scanThread_->wait();
+    }
+    cancelRealtime();
+    if (realtimeThread_ != nullptr && realtimeThread_->isRunning()) {
+        realtimeThread_->wait();
     }
     if (encodeCancel_ != nullptr) {
         encodeCancel_->store(true);
@@ -730,6 +760,10 @@ void MainWindow::buildMenus() {
             QTimer::singleShot(400, this, [this] { rebuildTrackMenus(); });
         }
     });
+    QAction* onlineSubsAction =
+        subtitleMenu->addAction(tr("Search subtitles online..."));
+    connect(onlineSubsAction, &QAction::triggered, this,
+            [this] { searchOnlineSubtitles(); });
     subtitleMenu->addSeparator();
     QAction* subDelayPlus = subtitleMenu->addAction(tr("Subtitle delay +0.1 s"));
     subDelayPlus->setShortcut(Qt::Key_X);
@@ -1309,8 +1343,13 @@ void MainWindow::openFile(const QString& pathOrUrl) {
         return;
     }
     cancelPreAnalysis();
+    cancelRealtime();
     hasPreAnalysis_ = false;
     waveform_->clear();
+    if (net::needsResolver(pathOrUrl.toStdString())) {
+        ensureYtDlpThenOpen(pathOrUrl);
+        return;
+    }
     currentPath_ = pathOrUrl;
     pendingResumeSeconds_ =
         isUrl(pathOrUrl) ? 0.0 : savedResumePosition(pathOrUrl);
@@ -2122,6 +2161,18 @@ void MainWindow::applyPreAnalysisResult(analysis::PreAnalysisResult result,
 
 void MainWindow::updateRidingGain(double positionSeconds) {
     if (!hasPreAnalysis_ || !audioPanel_->preAnalysisEnabled()) {
+        if (audioPanel_->realtimeEnabled()) {
+            std::lock_guard<std::mutex> lock(realtimeMutex_);
+            if (realtimePlanner_ != nullptr &&
+                realtimePlanner_->analysedUntilSeconds() > positionSeconds) {
+                const double gain =
+                    realtimePlanner_->gainDbAt(positionSeconds);
+                if (std::abs(gain - lastRidingGainDb_) >= 0.05) {
+                    lastRidingGainDb_ = gain;
+                    player_.setRidingGainDb(gain);  // pure gain
+                }
+            }
+        }
         return;
     }
     const double gain = preAnalysis_.gainCurve.gainDbAt(positionSeconds);
@@ -2228,7 +2279,12 @@ void MainWindow::maybeStartPreAnalysis() {
                             std::make_unique<analysis::StreamingAnalyser>(config);
                         analyserReady = true;
                     }
-                    fed = feedWavSegment(wav, *analyser, channels, sampleRate);
+                    fed = feedWavSegment(
+                        wav,
+                        [&analyser](const float* pcm, std::size_t frames) {
+                            analyser->addChunk(pcm, frames);
+                        },
+                        channels, sampleRate);
                     wav.close();
                 }
                 QFile::remove(wavPath);
@@ -2296,6 +2352,415 @@ void MainWindow::maybeStartPreAnalysis() {
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
+}
+
+
+// --- Realtime mode (progressive analysis ahead of the playhead) -------
+// Research (2026-12-11): libmpv has no audio-frame callback and cannot
+// delay only audio 2 s without breaking A/V sync, so realtime mode
+// scans segments ahead with the second decode handle (decode runs far
+// faster than realtime) and rides pure gain from RealtimePlanner.
+// Live streams cannot be analysed ahead (the future does not exist
+// yet, and a second pull would double bandwidth): the fixed ceiling
+// limiter is the protection there, stated in the UI status.
+
+void MainWindow::cancelRealtime() {
+    if (realtimeCancel_ != nullptr) {
+        realtimeCancel_->store(true);
+        realtimeCancel_.reset();
+    }
+    std::lock_guard<std::mutex> lock(realtimeMutex_);
+    realtimePlanner_.reset();
+}
+
+void MainWindow::maybeStartRealtime() {
+    if (!audioPanel_->realtimeEnabled() || currentPath_.isEmpty()) {
+        return;
+    }
+    if (audioPanel_->preAnalysisEnabled()) {
+        return;  // whole-file pre-analysis already covers everything
+    }
+    if (isUrl(currentPath_) || !isMediaFile(currentPath_)) {
+        audioPanel_->setPreAnalysisStatus(
+            tr("Realtime mode needs a local file; live streams are protected by the fixed ceiling only"));
+        return;
+    }
+    if (realtimeThread_ != nullptr && realtimeThread_->isRunning()) {
+        pendingRealtime_ = true;
+        return;
+    }
+    const double duration = player_.durationSeconds();
+    if (!(duration > 0.0)) {
+        return;  // durationChanged retries
+    }
+    const QString path = currentPath_;
+    int audioTrackId = 0;
+    for (const auto& track : player_.tracks()) {
+        if (track.type == QStringLiteral("audio") && track.selected) {
+            audioTrackId = track.id;
+        }
+    }
+    const auto settings = audioPanel_->settings();
+    analysis::RealtimeConfig config;
+    config.ceilingDb = settings.ceilingEnabled ? settings.ceilingDb : -1.0;
+    {
+        std::lock_guard<std::mutex> lock(realtimeMutex_);
+        realtimePlanner_ =
+            std::make_unique<analysis::RealtimePlanner>(config);
+    }
+    realtimePath_ = path;
+    realtimeCancel_ = std::make_shared<std::atomic<bool>>(false);
+    const auto cancel = realtimeCancel_;
+    const double startAt = std::max(0.0, player_.positionSeconds() - 1.0);
+    audioPanel_->setPreAnalysisStatus(
+        tr("Realtime mode: analysing ahead of playback"));
+    auto* thread = QThread::create(
+        [this, path, duration, audioTrackId, cancel, startAt] {
+            const double segmentSeconds = 10.0;
+            const QString wavPath =
+                QDir::tempPath() + QStringLiteral("/lightplay-rt-") +
+                QUuid::createUuid().toString(QUuid::WithoutBraces) +
+                QStringLiteral(".wav");
+            for (double start = startAt; start < duration && !cancel->load();
+                 start += segmentSeconds) {
+                // Throttle: stay at most ~60 s ahead of the playhead
+                // (CPU/RAM budget; the planner ring is 30 s anyway).
+                while (!cancel->load() &&
+                       start > playheadSeconds_.load() + 60.0) {
+                    QThread::msleep(250);
+                }
+                if (cancel->load()) {
+                    break;
+                }
+                const double length =
+                    std::min(segmentSeconds, duration - start);
+                QString error;
+                if (!player_.dumpAudioSegmentToWav(path, start, length,
+                                                   audioTrackId, wavPath,
+                                                   cancel.get(), &error)) {
+                    break;
+                }
+                QFile wav(wavPath);
+                std::size_t channels = 0;
+                double sampleRate = 0.0;
+                bool fed = false;
+                if (wav.open(QIODevice::ReadOnly)) {
+                    double fedSeconds = 0.0;
+                    fed = feedWavSegment(
+                        wav,
+                        [this, start, &fedSeconds](const float* pcm,
+                                                   std::size_t frames) {
+                            std::lock_guard<std::mutex> lock(realtimeMutex_);
+                            if (realtimePlanner_ != nullptr) {
+                                realtimePlanner_->addChunk(
+                                    pcm, frames, start + fedSeconds);
+                            }
+                            fedSeconds +=
+                                static_cast<double>(frames) / 48000.0;
+                        },
+                        channels, sampleRate);
+                    wav.close();
+                }
+                QFile::remove(wavPath);
+                if (!fed || channels != 2 || sampleRate != 48000.0) {
+                    break;  // fail quiet: ceiling limiter still protects
+                }
+            }
+            QFile::remove(wavPath);
+        });
+    realtimeThread_ = thread;
+    connect(thread, &QThread::finished, this, [this, thread] {
+        if (realtimeThread_ == thread) {
+            realtimeThread_ = nullptr;
+        }
+        if (pendingRealtime_) {
+            pendingRealtime_ = false;
+            maybeStartRealtime();
+        }
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
+}
+
+// --- Web resolver tier: yt-dlp download-on-first-use ------------------
+// Pinned stable version + SHA-256 (core net::ytDlpPin). Downloaded
+// only when the user opens a page URL that needs resolving, verified
+// before first run, stored under AppData/tools. A hash mismatch
+// deletes the file and refuses to run it. JS runtime (deno/node/
+// quickjs) is detected on PATH, never downloaded unpinned.
+
+void MainWindow::ensureYtDlpThenOpen(const QString& url) {
+    const auto pin = net::ytDlpPin();
+    QString dir = QStandardPaths::writableLocation(
+        QStandardPaths::AppDataLocation);
+    if (dir.isEmpty()) {
+        dir = QDir::tempPath();
+    }
+    dir += QStringLiteral("/tools");
+    QDir().mkpath(dir);
+    const QString exePath = dir + QStringLiteral("/yt-dlp.exe");
+    const auto hashOf = [](const QString& path) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            return QString();
+        }
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        if (!hash.addData(&file)) {
+            return QString();
+        }
+        return QString::fromLatin1(hash.result().toHex());
+    };
+    const auto openNow = [this, url, exePath] {
+        QString jsRuntime;
+        for (const char* name : {"deno", "node", "qjs", "quickjs"}) {
+            if (!QStandardPaths::findExecutable(QString::fromLatin1(name))
+                     .isEmpty()) {
+                jsRuntime = QString::fromLatin1(
+                    std::strcmp(name, "qjs") == 0 ? "quickjs" : name);
+                break;
+            }
+        }
+        ensurePlayerInitialised();
+        player_.setYtDlpPath(exePath, jsRuntime);
+        player_.setWebQualityHeight(
+            QSettings().value(QStringLiteral("network/webQualityHeight"),
+                              1080).toInt());
+        currentPath_ = url;
+        pendingResumeSeconds_ = 0.0;
+        if (player_.openFile(url)) {
+            rememberRecent(url);
+            showStatus(tr("Playing: %1").arg(url));
+        }
+    };
+    if (QFileInfo::exists(exePath) &&
+        net::sha256Matches(hashOf(exePath).toStdString(), pin.sha256Hex)) {
+        openNow();
+        return;
+    }
+    if (network_ == nullptr) {
+        network_ = new QNetworkAccessManager(this);
+    }
+    showStatus(tr("Downloading yt-dlp %1 for web streams (one time)...")
+                   .arg(QString::fromLatin1(pin.version.data(),
+                                            static_cast<int>(pin.version.size()))));
+    QNetworkRequest request{QUrl(QString::fromLatin1(
+        pin.downloadUrl.data(), static_cast<int>(pin.downloadUrl.size())))};
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply* reply = network_->get(request);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, exePath, url, hashOf, openNow] {
+                reply->deleteLater();
+                const auto pin2 = net::ytDlpPin();
+                if (reply->error() != QNetworkReply::NoError) {
+                    showAlert(QMessageBox::Warning,
+                              tr("Could not download yt-dlp: %1")
+                                  .arg(reply->errorString()));
+                    return;
+                }
+                const QString partPath = exePath + QStringLiteral(".part");
+                QFile part(partPath);
+                if (!part.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+                    part.write(reply->readAll()) < 0) {
+                    showAlert(QMessageBox::Warning,
+                              tr("Could not save yt-dlp download."));
+                    return;
+                }
+                part.close();
+                if (!net::sha256Matches(hashOf(partPath).toStdString(),
+                                        pin2.sha256Hex)) {
+                    QFile::remove(partPath);  // never run unverified code
+                    showAlert(QMessageBox::Warning,
+                              tr("yt-dlp download failed SHA-256 verification and was deleted."));
+                    return;
+                }
+                QFile::remove(exePath);
+                if (!QFile::rename(partPath, exePath)) {
+                    showAlert(QMessageBox::Warning,
+                              tr("Could not save yt-dlp download."));
+                    return;
+                }
+                showStatus(tr("yt-dlp %1 verified and ready")
+                               .arg(QString::fromLatin1(
+                                   pin2.version.data(),
+                                   static_cast<int>(pin2.version.size()))));
+                openNow();
+            });
+}
+
+// --- Online subtitles (OpenSubtitles API v1, user's own key) ---------
+
+void MainWindow::searchOnlineSubtitles() {
+    if (currentPath_.isEmpty() || isUrl(currentPath_)) {
+        showAlert(QMessageBox::Information,
+                  tr("Open a local video file first, then search for its subtitles online."));
+        return;
+    }
+    QSettings settings;
+    QString apiKey =
+        settings.value(QStringLiteral("subtitles/openSubtitlesApiKey"))
+            .toString();
+    if (apiKey.isEmpty()) {
+        bool ok = false;
+        apiKey = QInputDialog::getText(
+            this, tr("OpenSubtitles API key"),
+            tr("Paste your free OpenSubtitles API consumer key (opensubtitles.com, API consumers page). It is stored only in LightPlay settings."),
+            QLineEdit::Normal, QString(), &ok);
+        if (!ok || apiKey.trimmed().isEmpty()) {
+            return;
+        }
+        apiKey = apiKey.trimmed();
+        settings.setValue(QStringLiteral("subtitles/openSubtitlesApiKey"),
+                          apiKey);
+    }
+    // Moviehash of the exact file (head+tail 64 KiB) + title query.
+    std::string hash;
+    QFile file(currentPath_);
+    const qint64 size = QFileInfo(currentPath_).size();
+    if (file.open(QIODevice::ReadOnly) && size >= 131072) {
+        const QByteArray head = file.read(65536);
+        file.seek(size - 65536);
+        const QByteArray tail = file.read(65536);
+        hash = subtitles::movieHash(
+            static_cast<std::uint64_t>(size),
+            reinterpret_cast<const std::uint8_t*>(head.constData()),
+            static_cast<std::size_t>(head.size()),
+            reinterpret_cast<const std::uint8_t*>(tail.constData()),
+            static_cast<std::size_t>(tail.size()));
+    }
+    const QString title = QFileInfo(currentPath_).completeBaseName();
+    const std::string url = subtitles::searchUrl(
+        title.toStdString(), "ar,en", hash);
+    if (url.empty()) {
+        return;
+    }
+    if (network_ == nullptr) {
+        network_ = new QNetworkAccessManager(this);
+    }
+    showStatus(tr("Searching subtitles online..."));
+    QNetworkRequest request{QUrl(QString::fromStdString(url))};
+    request.setRawHeader("Api-Key", apiKey.toUtf8());
+    request.setRawHeader(
+        "User-Agent",
+        QByteArray(subtitles::kOpenSubtitlesUserAgent.data(),
+                   static_cast<int>(subtitles::kOpenSubtitlesUserAgent.size())));
+    request.setRawHeader("Accept", "application/json");
+    QNetworkReply* reply = network_->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, apiKey] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            showAlert(QMessageBox::Warning,
+                      tr("Subtitle search failed: %1")
+                          .arg(reply->errorString()));
+            return;
+        }
+        const QJsonDocument doc =
+            QJsonDocument::fromJson(reply->readAll());
+        const QJsonArray data = doc.object().value("data").toArray();
+        QStringList labels;
+        QVector<qint64> fileIds;
+        for (const QJsonValue& item : data) {
+            const QJsonObject attrs =
+                item.toObject().value("attributes").toObject();
+            const QJsonArray files = attrs.value("files").toArray();
+            if (files.isEmpty()) {
+                continue;
+            }
+            const qint64 fileId = static_cast<qint64>(
+                files.first().toObject().value("file_id").toDouble());
+            if (fileId <= 0) {
+                continue;
+            }
+            labels << QStringLiteral("%1 [%2] (%3 downloads)")
+                          .arg(attrs.value("release").toString())
+                          .arg(attrs.value("language").toString())
+                          .arg(attrs.value("download_count").toInt());
+            fileIds.push_back(fileId);
+            if (labels.size() >= 30) {
+                break;
+            }
+        }
+        if (labels.isEmpty()) {
+            showAlert(QMessageBox::Information,
+                      tr("No online subtitles found for this file."));
+            return;
+        }
+        bool ok = false;
+        const QString chosen = QInputDialog::getItem(
+            this, tr("Online subtitles"), tr("Choose a subtitle:"),
+            labels, 0, false, &ok);
+        if (!ok) {
+            return;
+        }
+        const qint64 fileId = fileIds.at(labels.indexOf(chosen));
+        QNetworkRequest dlRequest{QUrl(
+            QString::fromLatin1(subtitles::kOpenSubtitlesBaseUrl.data(),
+                                static_cast<int>(
+                                    subtitles::kOpenSubtitlesBaseUrl.size())) +
+            QStringLiteral("/download"))};
+        dlRequest.setRawHeader("Api-Key", apiKey.toUtf8());
+        dlRequest.setRawHeader(
+            "User-Agent",
+            QByteArray(subtitles::kOpenSubtitlesUserAgent.data(),
+                       static_cast<int>(
+                           subtitles::kOpenSubtitlesUserAgent.size())));
+        dlRequest.setHeader(QNetworkRequest::ContentTypeHeader,
+                            QStringLiteral("application/json"));
+        QNetworkReply* dlReply = network_->post(
+            dlRequest,
+            QJsonDocument(QJsonObject{{"file_id", fileId}}).toJson());
+        connect(dlReply, &QNetworkReply::finished, this,
+                [this, dlReply] {
+                    dlReply->deleteLater();
+                    if (dlReply->error() != QNetworkReply::NoError) {
+                        showAlert(QMessageBox::Warning,
+                                  tr("Subtitle download failed: %1")
+                                      .arg(dlReply->errorString()));
+                        return;
+                    }
+                    const QString link =
+                        QJsonDocument::fromJson(dlReply->readAll())
+                            .object()
+                            .value("link")
+                            .toString();
+                    if (link.isEmpty()) {
+                        showAlert(QMessageBox::Warning,
+                                  tr("Subtitle download failed: %1")
+                                      .arg(tr("no download link")));
+                        return;
+                    }
+                    QNetworkReply* fileReply =
+                        network_->get(QNetworkRequest{QUrl(link)});
+                    connect(fileReply, &QNetworkReply::finished, this,
+                            [this, fileReply] {
+                                fileReply->deleteLater();
+                                if (fileReply->error() !=
+                                    QNetworkReply::NoError) {
+                                    showAlert(
+                                        QMessageBox::Warning,
+                                        tr("Subtitle download failed: %1")
+                                            .arg(fileReply->errorString()));
+                                    return;
+                                }
+                                const QString subPath =
+                                    QDir::tempPath() +
+                                    QStringLiteral("/lightplay-online-") +
+                                    QUuid::createUuid().toString(
+                                        QUuid::WithoutBraces) +
+                                    QStringLiteral(".srt");
+                                QFile out(subPath);
+                                if (!out.open(QIODevice::WriteOnly) ||
+                                    out.write(fileReply->readAll()) < 0) {
+                                    return;
+                                }
+                                out.close();
+                                ensurePlayerInitialised();
+                                player_.addSubtitleFile(subPath);
+                                subtitleVisibleAction_->setChecked(true);
+                                showStatus(tr("Online subtitle loaded"));
+                            });
+                });
+    });
 }
 
 } // namespace lightplay::ui
