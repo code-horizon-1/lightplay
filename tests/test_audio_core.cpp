@@ -1,4 +1,5 @@
 #include "lightplay/analysis/event_map.hpp"
+#include "lightplay/archive/zip_listing.hpp"
 #include "lightplay/audio/audio_chain.hpp"
 #include "lightplay/audio/biquad.hpp"
 #include "lightplay/audio/downmix.hpp"
@@ -15,6 +16,9 @@
 #include <fstream>
 #include <limits>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string>
 #include <vector>
 
 namespace {
@@ -845,6 +849,58 @@ int measureRealFile(const char* path, std::size_t channels) {
                 100.0 * chainSecs / audioSecs);
     std::printf("finite: %s\n", allFinite(r.pcm) ? "yes" : "NO");
     return countAboveCeiling(r.pcm, ceiling, 4800) == 0 && allFinite(r.pcm) ? 0 : 1;
+}
+
+LP_TEST(zip_listing_central_directory_and_rejects_garbage) {
+    // Craft a stored-entry ZIP by hand (local headers + central dir +
+    // EOCD with comment), incl. a directory, an encrypted-flag entry and
+    // a name with '|'/'%' (archive:// escaping is the UI's job).
+    const std::string path = "lp_test_archive.zip";
+    std::string blob;
+    const auto put16 = [&blob](std::uint16_t v) {
+        blob += static_cast<char>(v & 0xFF); blob += static_cast<char>(v >> 8); };
+    const auto put32 = [&blob](std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) blob += static_cast<char>((v >> (8 * i)) & 0xFF); };
+    struct E { const char* name; std::uint16_t flags; std::uint32_t size; };
+    const E entries[] = {{"dir/", 0, 0}, {"dir/ep|1%25.mkv", 0, 12345},
+                         {"secret.mp4", 1, 999}, {"song.flac", 0x800, 42}};
+    std::vector<std::uint32_t> offsets;
+    for (const auto& e : entries) {
+        offsets.push_back(static_cast<std::uint32_t>(blob.size()));
+        put32(0x04034b50); put16(20); put16(e.flags); put16(0);
+        put16(0); put16(0); put32(0); put32(e.size); put32(e.size);
+        put16(static_cast<std::uint16_t>(std::string(e.name).size())); put16(0);
+        blob += e.name; blob.append(e.size, 'x');
+    }
+    const std::uint32_t cdStart = static_cast<std::uint32_t>(blob.size());
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto& e = entries[i];
+        put32(0x02014b50); put16(20); put16(20); put16(e.flags); put16(0);
+        put16(0); put16(0); put32(0); put32(e.size); put32(e.size);
+        put16(static_cast<std::uint16_t>(std::string(e.name).size()));
+        put16(0); put16(0); put16(0); put16(0); put32(0); put32(offsets[i]);
+        blob += e.name;
+    }
+    const std::uint32_t cdSize =
+        static_cast<std::uint32_t>(blob.size()) - cdStart;
+    put32(0x06054b50); put16(0); put16(0); put16(4); put16(4);
+    put32(cdSize); put32(cdStart); put16(3); blob += "abc";
+    { std::ofstream f(path, std::ios::binary); f << blob; }
+    std::vector<lightplay::archive::ZipEntry> out;
+    LP_CHECK(lightplay::archive::listZipEntries(path, out));
+    LP_CHECK(out.size() == 4);
+    if (out.size() == 4) {
+        LP_CHECK(out[0].isDirectory);
+        LP_CHECK(out[1].name == "dir/ep|1%25.mkv");
+        LP_CHECK(out[1].uncompressedSize == 12345);
+        LP_CHECK(out[2].encrypted);
+        LP_CHECK(!out[3].encrypted && out[3].uncompressedSize == 42);
+    }
+    std::remove(path.c_str());
+    { std::ofstream f(path, std::ios::binary); f << "not a zip at all........"; }
+    LP_CHECK(!lightplay::archive::listZipEntries(path, out));
+    std::remove(path.c_str());
+    LP_CHECK(!lightplay::archive::listZipEntries("lp_no_such_file.zip", out));
 }
 
 } // namespace
