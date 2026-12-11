@@ -74,11 +74,27 @@ endif()
 
 if(LIGHTPLAY_BUILD_TESTS)
     enable_testing()
-    add_executable(lightplay_core_tests
-        tests/test_audio_core.cpp
-        tests/test_security.cpp
-        tests/test_round2.cpp)
-    target_link_libraries(lightplay_core_tests PRIVATE LightPlay::core)
+    # One STATIC library per test translation unit, chained in order.
+    # This keeps each suite independently compilable (a failure names
+    # its suite in CI stage annotations instead of hiding inside one
+    # parallel target) and lets future suites slot in without growing
+    # a single TU. WHOLE_ARCHIVE linking keeps the harness's static
+    # registrars from being dropped by the linker.
+    add_library(lightplay_test_audio STATIC tests/test_audio_core.cpp)
+    add_library(lightplay_test_security STATIC tests/test_security.cpp)
+    add_library(lightplay_test_round2 STATIC tests/test_round2.cpp)
+    foreach(suite audio security round2)
+        target_link_libraries(lightplay_test_${suite} PRIVATE LightPlay::core)
+        lightplay_enable_warnings(lightplay_test_${suite})
+    endforeach()
+    add_dependencies(lightplay_test_security lightplay_test_audio)
+    add_dependencies(lightplay_test_round2 lightplay_test_security)
+    add_executable(lightplay_core_tests tests/test_main.cpp)
+    target_link_libraries(lightplay_core_tests PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,lightplay_test_audio>"
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,lightplay_test_security>"
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,lightplay_test_round2>"
+        LightPlay::core)
     lightplay_enable_warnings(lightplay_core_tests)
     add_test(NAME lightplay_core_tests COMMAND lightplay_core_tests)
 endif()
@@ -149,6 +165,13 @@ add_custom_command(TARGET lightplay_core PRE_BUILD
     COMMAND ${CMAKE_COMMAND} -E echo "::notice::stage core start")
 add_custom_command(TARGET lightplay_core POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E echo "::notice::stage core built")
+foreach(suite audio security round2)
+    if(TARGET lightplay_test_${suite})
+        add_custom_command(TARGET lightplay_test_${suite} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E echo
+                    "::notice::test suite ${suite} built")
+    endif()
+endforeach()
 if(TARGET lightplay_core_tests)
     add_custom_command(TARGET lightplay_core_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E echo "::notice::core tests built")
