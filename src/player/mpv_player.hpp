@@ -2,10 +2,13 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QVector>
 
 #include <atomic>
+#include <functional>
+#include <utility>
 
 class QLibrary;
 struct mpv_handle;
@@ -107,6 +110,16 @@ public:
                                const QString& wavPath,
                                const std::atomic<bool>* cancelFlag,
                                QString* errorOut);
+
+    // Transcode/trim/merge/GIF on a SECOND handle in mpv encoding
+    // mode (options built+validated by lightplay_core encode_job).
+    // Blocking: worker thread only. progress(0..100) may be empty;
+    // cancelFlag polled. Inputs encode sequentially (merge). Returns
+    // true only on clean EOF of every input.
+    bool encodeFiles(const QStringList& inputs,
+                     const QVector<QPair<QString, QString>>& options,
+                     const std::atomic<bool>* cancelFlag,
+                     const std::function<void(int)>& progress);
 
     // Video adjustments.
     void setAspectRatioOverride(const QString& ratio);  // "no", "16:9", ...
