@@ -153,10 +153,19 @@ public:
         // never touch levelling/ceiling (pure-gain timbre rule).
         double bassGainDb = 0.0;
         double stereoWidener = 0.0;  // 0..1, stereo sources only
+        double exciterAmount = 0.0;  // 0..1, lavfi aexciter
+        double reverbAmount = 0.0;   // 0..1, lavfi aecho (ambience)
     };
     void applyAudioSettings(const AudioSettings& settings);
     // Ride the pre-analysis / realtime gain envelope (dB, <= 0 for ducking).
     void setRidingGainDb(double gainDb);
+
+    // Web resolver tier: point mpv's ytdl hook at the verified,
+    // download-on-first-use yt-dlp binary and cap quality (bandwidth
+    // budget). jsRuntime is "deno"/"node"/"quickjs" when detected on
+    // PATH (full YouTube support), empty otherwise.
+    void setYtDlpPath(const QString& path, const QString& jsRuntime);
+    void setWebQualityHeight(int maxHeight);
 
     [[nodiscard]] double positionSeconds() const;
     [[nodiscard]] double durationSeconds() const;
