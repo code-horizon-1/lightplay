@@ -5,6 +5,7 @@
 #include "ui/waveform_widget.hpp"
 
 #include "lightplay/archive/zip_listing.hpp"
+#include "lightplay/tools/encode_job.hpp"
 
 #include <QAction>
 #include <QActionGroup>
@@ -31,6 +32,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QProgressBar>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSettings>
@@ -294,6 +296,12 @@ MainWindow::~MainWindow() {
     cancelPreAnalysis(false);
     if (scanThread_ != nullptr && scanThread_->isRunning()) {
         scanThread_->wait();
+    }
+    if (encodeCancel_ != nullptr) {
+        encodeCancel_->store(true);
+    }
+    if (encodeThread_ != nullptr && encodeThread_->isRunning()) {
+        encodeThread_->wait();
     }
 }
 
@@ -978,6 +986,26 @@ void MainWindow::buildMenus() {
         }
     });
 
+    QMenu* toolsMenu = menuBar()->addMenu(tr("&Tools"));
+    const QVector<QPair<QString, int>> encodeActions = {
+        {tr("Convert to MP4 (H.264)..."), 0},
+        {tr("Convert to MKV (H.265)..."), 1},
+        {tr("Convert to WebM (VP9)..."), 2},
+        {tr("Extract audio as MP3..."), 3},
+        {tr("Make GIF clip..."), 4},
+        {tr("Trim clip (fast, keyframe cut)..."), 5}};
+    for (const auto& item : encodeActions) {
+        QAction* action = toolsMenu->addAction(item.first);
+        const int preset = item.second;
+        connect(action, &QAction::triggered, this,
+                [this, preset] { runEncodeTool(preset, false); });
+    }
+    toolsMenu->addSeparator();
+    QAction* mergeAction =
+        toolsMenu->addAction(tr("Merge playlist files into one MKV..."));
+    connect(mergeAction, &QAction::triggered, this,
+            [this] { runEncodeTool(1, true); });
+
     QMenu* viewMenu = menuBar()->addMenu(tr("&View"));
     QAction* fullscreenAction = viewMenu->addAction(tr("Fullscreen"));
     fullscreenAction->setShortcut(Qt::Key_F);
@@ -1097,6 +1125,135 @@ void MainWindow::buildMenus() {
 
     rebuildTrackMenus();
     rebuildRecentMenu();
+}
+
+void MainWindow::runEncodeTool(int preset, bool mergePlaylist) {
+    ensurePlayerInitialised();
+    if (!playerInitialised_) {
+        return;
+    }
+    if (encodeThread_ != nullptr) {
+        showStatus(tr("A conversion is already running"));
+        return;
+    }
+    QStringList inputs;
+    if (mergePlaylist) {
+        for (const QString& path : playlist_) {
+            if (!isUrl(path) && isMediaFile(path)) {
+                inputs.append(path);
+            }
+        }
+        if (inputs.size() < 2) {
+            showAlert(QMessageBox::Warning,
+                      tr("Add at least two local files to the playlist first."));
+            return;
+        }
+    } else {
+        if (currentPath_.isEmpty() || isUrl(currentPath_)) {
+            showAlert(QMessageBox::Warning,
+                      tr("Open a local file first."));
+            return;
+        }
+        inputs.append(currentPath_);
+    }
+    tools::EncodeJob job;
+    job.preset = static_cast<tools::EncodePreset>(preset);
+    for (const QString& input : inputs) {
+        job.inputs.push_back(input.toStdString());
+    }
+    // Trim bounds for single-file tools (GIF requires a bounded clip).
+    if (!mergePlaylist && preset != 3) {
+        bool okStart = false;
+        const double start = QInputDialog::getDouble(
+            this, tr("Trim"), tr("Start (seconds):"),
+            std::max(0.0, player_.positionSeconds()), 0.0, 86400.0, 1,
+            &okStart);
+        if (!okStart) {
+            return;
+        }
+        bool okEnd = false;
+        const double defaultEnd =
+            preset == 4 ? start + 8.0
+                        : (durationSeconds_ > start ? durationSeconds_ : 0.0);
+        const double end = QInputDialog::getDouble(
+            this, tr("Trim"), tr("End (seconds, 0 = to the end):"),
+            defaultEnd, 0.0, 86400.0, 1, &okEnd);
+        if (!okEnd) {
+            return;
+        }
+        job.startSeconds = start;
+        job.endSeconds = end > 0.0 ? end : -1.0;
+    }
+    const QString extension =
+        QString::fromLatin1(tools::presetExtension(job.preset));
+    const QString suggested =
+        QFileInfo(inputs.first()).completeBaseName() +
+        (mergePlaylist ? QStringLiteral("-merged") : QStringLiteral("-converted")) +
+        extension;
+    const QString output = QFileDialog::getSaveFileName(
+        this, tr("Save converted file"), suggested,
+        tr("Media files (*%1)").arg(extension));
+    if (output.isEmpty()) {
+        return;
+    }
+    job.outputPath = output.toStdString();
+    const tools::EncodePlan plan = tools::planEncodeJob(job);
+    if (!plan.valid) {
+        showAlert(QMessageBox::Warning,
+                  tr("This conversion is not possible: %1")
+                      .arg(QString::fromStdString(plan.error)));
+        return;
+    }
+    QVector<QPair<QString, QString>> options;
+    for (const auto& option : plan.options) {
+        options.append({QString::fromStdString(option.first),
+                        QString::fromStdString(option.second)});
+    }
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    encodeCancel_ = cancel;
+    auto* progress = new QProgressDialog(
+        tr("Converting... %1%").arg(0), tr("Cancel"), 0, 100, this);
+    progress->setWindowModality(Qt::WindowModal);
+    progress->setAutoClose(false);
+    connect(progress, &QProgressDialog::canceled, this,
+            [cancel] { cancel->store(true); });
+    progress->show();
+    encodeThread_ = QThread::create(
+        [this, inputs, options, cancel, progress, output] {
+            const bool ok = player_.encodeFiles(
+                inputs, options, cancel.get(), [this, progress](int percent) {
+                    QMetaObject::invokeMethod(
+                        this,
+                        [progress, percent] {
+                            progress->setValue(percent);
+                            progress->setLabelText(
+                                tr("Converting... %1%").arg(percent));
+                        },
+                        Qt::QueuedConnection);
+                });
+            QMetaObject::invokeMethod(
+                this,
+                [this, progress, ok, cancel, output] {
+                    progress->close();
+                    progress->deleteLater();
+                    encodeThread_->wait();
+                    encodeThread_->deleteLater();
+                    encodeThread_ = nullptr;
+                    encodeCancel_.reset();
+                    if (ok) {
+                        showStatus(tr("Conversion finished: %1").arg(output));
+                    } else if (cancel->load()) {
+                        QFile::remove(output);
+                        showStatus(tr("Conversion cancelled"));
+                    } else {
+                        showAlert(QMessageBox::Warning,
+                                  tr("Conversion failed. The encoder for this "
+                                     "format may be missing in this build."));
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+    encodeThread_->start();
 }
 
 void MainWindow::ensurePlayerInitialised() {
