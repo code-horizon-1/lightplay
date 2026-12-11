@@ -65,6 +65,7 @@ if(LIGHTPLAY_BUILD_UI)
             src/ui/main_window.cpp
             src/ui/waveform_widget.cpp
             src/ui/audio_settings_panel.cpp
+            src/ui/arabic_translator.cpp
             src/ui/theme.cpp
             src/player/mpv_player.cpp
         )
@@ -74,6 +75,12 @@ if(LIGHTPLAY_BUILD_UI)
             target_compile_definitions(LightPlay PRIVATE LIGHTPLAY_WITH_LIBMPV=1)
         endif()
         lightplay_enable_warnings(LightPlay)
+        if(MSVC)
+            # Sources contain UTF-8 Arabic literals (embedded translation);
+            # without this MSVC decodes them in the system code page and
+            # the Arabic UI would be mojibake despite compiling cleanly.
+            target_compile_options(LightPlay PRIVATE /utf-8)
+        endif()
         install(TARGETS LightPlay RUNTIME DESTINATION .)
     else()
         message(WARNING
