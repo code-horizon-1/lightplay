@@ -47,6 +47,13 @@ AudioSettingsPanel::AudioSettingsPanel(QWidget* parent) : QWidget(parent) {
     ceilingRow->addWidget(ceilingSlider_);
     ceilingRow->addWidget(ceilingValue_);
     antiLayout->addRow(levellingCheck_);
+    preAnalysisCheck_ = new QCheckBox(
+        tr("Pre-analyse whole file first (no scream ever reaches you)"),
+        antiShouting);
+    antiLayout->addRow(preAnalysisCheck_);
+    preAnalysisStatus_ = new QLabel(antiShouting);
+    preAnalysisStatus_->setWordWrap(true);
+    antiLayout->addRow(preAnalysisStatus_);
     antiLayout->addRow(ceilingCheck_);
     antiLayout->addRow(tr("Ceiling level"), ceilingRow);
 
@@ -86,6 +93,8 @@ AudioSettingsPanel::AudioSettingsPanel(QWidget* parent) : QWidget(parent) {
 
     const auto onChanged = [this] { emitSettings(); };
     connect(levellingCheck_, &QCheckBox::toggled, this, onChanged);
+    connect(preAnalysisCheck_, &QCheckBox::toggled, this,
+            &AudioSettingsPanel::preAnalysisToggled);
     connect(ceilingCheck_, &QCheckBox::toggled, this, onChanged);
     connect(eqCheck_, &QCheckBox::toggled, this, onChanged);
     connect(ceilingSlider_, &QSlider::valueChanged, this, [this](int v) {
@@ -117,3 +126,15 @@ player::MpvPlayer::AudioSettings AudioSettingsPanel::settings() const {
 void AudioSettingsPanel::emitSettings() { emit settingsChanged(settings()); }
 
 } // namespace lightplay::ui
+
+namespace lightplay::ui {
+bool AudioSettingsPanel::preAnalysisEnabled() const {
+    return preAnalysisCheck_->isChecked();
+}
+void AudioSettingsPanel::setPreAnalysisEnabled(bool enabled) {
+    preAnalysisCheck_->setChecked(enabled);
+}
+void AudioSettingsPanel::setPreAnalysisStatus(const QString& text) {
+    preAnalysisStatus_->setText(text);
+}
+}  // namespace lightplay::ui
