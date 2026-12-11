@@ -82,6 +82,9 @@ private:
 
     void toggleFullscreen();
     void toggleMiniMode();
+    void applySubtitleStyle();
+    void applyVideoFlip();
+    void setBorderless(bool on);
     void takeScreenshot();
     void setSpeedAndRemember(double factor);
     void showStatus(const QString& message);
@@ -107,6 +110,7 @@ private:
     QAction* loopPlaylistAction_ = nullptr;
     QAction* shuffleAction_ = nullptr;
     QAction* miniModeAction_ = nullptr;
+    QAction* borderlessAction_ = nullptr;
 
     QStringList playlist_;
     QStringList recentFiles_;
@@ -121,6 +125,16 @@ private:
     double subtitleDelaySeconds_ = 0.0;
     double audioDelaySeconds_ = 0.0;
     double subtitleScale_ = 1.0;
+    // Subtitle style (persisted, applied on player init + on change).
+    QString subtitleColor_ = QStringLiteral("#FFFFFF");
+    double subtitleBorderSize_ = 3.0;
+    int subtitlePosition_ = 100;
+    bool subtitleBold_ = false;
+    bool subtitleAssOverride_ = false;
+    QString subtitleFont_;
+    bool flipHorizontal_ = false;
+    bool flipVertical_ = false;
+    bool borderless_ = false;
     double abLoopStart_ = -1.0;
     qint64 lastResumeSaveMs_ = 0;
 };
