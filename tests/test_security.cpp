@@ -355,9 +355,9 @@ LP_TEST(security_cache_poisoning_bounds) {
 
 LP_TEST(resource_cache_budgets_and_lru) {
     using namespace resource;
-    LP_CHECK(kStreamCacheBytes <= 32ull << 20);
-    LP_CHECK(kDiskCacheTotalBytes <= 64ull << 20);
-    LP_CHECK(kAnalysisCacheFileMaxBytes <= 16ull << 20);
+    static_assert(kStreamCacheBytes <= 32ull << 20);
+    static_assert(kDiskCacheTotalBytes <= 64ull << 20);
+    static_assert(kAnalysisCacheFileMaxBytes <= 16ull << 20);
     // 2 h film resident state far under 64 MB gate.
     const auto resident = preAnalysisResidentBytes(7200, 10);
     LP_CHECK(resident > 0 && resident < 16ull << 20);
@@ -373,8 +373,8 @@ LP_TEST(resource_cache_budgets_and_lru) {
     std::vector<std::uint64_t> small(3, 1024);
     LP_CHECK(lruEvictCount(small.data(), 3, kDiskCacheTotalBytes, 32) == 0);
     // Polling intelligence: minimised << paused < playing.
-    LP_CHECK(kPollMinimisedMs >= 5 * kPollPausedMs);
-    LP_CHECK(kPollPausedMs >= 4 * kPollPlayingMs);
+    static_assert(kPollMinimisedMs >= 5 * kPollPausedMs);
+    static_assert(kPollPausedMs >= 4 * kPollPlayingMs);
 }
 
 LP_TEST(resource_cpu_budgets_measured) {

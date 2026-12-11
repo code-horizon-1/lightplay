@@ -89,7 +89,6 @@ endif()
 if(LIGHTPLAY_BUILD_UI)
     find_package(Qt6 6.5 COMPONENTS Widgets Network QUIET)
     if(Qt6_FOUND)
-        set(CMAKE_AUTOMOC ON)
         add_executable(LightPlay WIN32
             src/app/main.cpp
             src/ui/main_window.cpp
@@ -100,18 +99,16 @@ if(LIGHTPLAY_BUILD_UI)
             src/player/mpv_player.cpp
             src/app/crash_handler.cpp
         )
+        # AUTOMOC only on the app target (it owns the Q_OBJECT headers);
+        # a global CMAKE_AUTOMOC would also make LightPlayThumbnail run
+        # moc scans it does not need.
+        set_target_properties(LightPlay PROPERTIES AUTOMOC ON)
         target_include_directories(LightPlay PRIVATE src)
         target_link_libraries(LightPlay PRIVATE LightPlay::core Qt6::Widgets Qt6::Network)
         if(LIGHTPLAY_WITH_LIBMPV)
             target_compile_definitions(LightPlay PRIVATE LIGHTPLAY_WITH_LIBMPV=1)
         endif()
         lightplay_enable_warnings(LightPlay)
-        if(MSVC)
-            # Sources contain UTF-8 Arabic literals (embedded translation);
-            # without this MSVC decodes them in the system code page and
-            # the Arabic UI would be mojibake despite compiling cleanly.
-            target_compile_options(LightPlay PRIVATE /utf-8)
-        endif()
         if(WIN32)
             target_link_libraries(LightPlay PRIVATE dbghelp)
             # Explorer thumbnail provider: separate COM DLL, loaded by

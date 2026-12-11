@@ -831,9 +831,9 @@ LP_TEST(round2_resource_bounds_under_attack) {
     (void)security::sanitizeSubtitleText(std::string(1ull << 20, '<'));
     LP_CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < 5.0);
     // Budget constants themselves (user: never large cache).
-    LP_CHECK(resource::kStreamCacheBytes <= 32ull << 20);
-    LP_CHECK(resource::kDiskCacheTotalBytes <= 64ull << 20);
-    LP_CHECK(resource::kPollMinimisedMs >= resource::kPollPausedMs);
+    static_assert(resource::kStreamCacheBytes <= 32ull << 20);
+    static_assert(resource::kDiskCacheTotalBytes <= 64ull << 20);
+    static_assert(resource::kPollMinimisedMs >= resource::kPollPausedMs);
 }
 
 LP_TEST(round2_regressions_every_prior_bug) {

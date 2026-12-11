@@ -385,7 +385,7 @@ LP_TEST(streaming_preanalysis_chunked_bounded_and_safe) {
     LP_CHECK(maxGain <= 0.0);
 
     // 2 h state model: 720k bins * 8 B = 5.8 MB << 64 MB gate.
-    LP_CHECK(720000u * 8u < 64u * 1024u * 1024u);
+    static_assert(720000u * 8u < 64u * 1024u * 1024u);
 }
 
 LP_TEST(downmix_centre_boost_and_no_clip) {
