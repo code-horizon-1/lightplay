@@ -7,9 +7,11 @@
 #include <QStringList>
 
 #include "lightplay/analysis/event_map.hpp"
+#include "lightplay/analysis/realtime.hpp"
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 
 class QAction;
 class QDockWidget;
@@ -17,6 +19,7 @@ class QLabel;
 class QListWidget;
 class QMenu;
 class QProgressBar;
+class QNetworkAccessManager;
 class QThread;
 class QPushButton;
 class QSlider;
@@ -91,6 +94,15 @@ private:
     // Pre-analysis scan pipeline (segmented libmpv decode -> streaming
     // analyser -> cache -> riding gain + real waveform peaks).
     void maybeStartPreAnalysis();
+    // Realtime mode: progressive segment scan ahead of the playhead
+    // feeding RealtimePlanner (2 s look-ahead ducking, pure gain).
+    void maybeStartRealtime();
+    void cancelRealtime();
+    // Web resolver: download-on-first-use yt-dlp (pinned + SHA-256
+    // verified), then open. Direct streams/local files skip this.
+    void ensureYtDlpThenOpen(const QString& url);
+    // Online subtitles (OpenSubtitles, user's own API key).
+    void searchOnlineSubtitles();
     void cancelPreAnalysis(bool resumePlayback = true);
     bool expandZipToPlaylist(const QString& path, bool playFirst);
     void applyPreAnalysisResult(analysis::PreAnalysisResult result,
@@ -176,6 +188,14 @@ private:
     double lastRidingGainDb_ = 0.0;
     QString subtitleCodepage_ = QStringLiteral("auto");
     QString httpProxy_;
+    std::shared_ptr<std::atomic<bool>> realtimeCancel_;
+    QThread* realtimeThread_ = nullptr;
+    QString realtimePath_;
+    bool pendingRealtime_ = false;
+    std::mutex realtimeMutex_;
+    std::unique_ptr<analysis::RealtimePlanner> realtimePlanner_;
+    std::atomic<double> playheadSeconds_{0.0};
+    QNetworkAccessManager* network_ = nullptr;
     std::shared_ptr<std::atomic<bool>> encodeCancel_;
     QThread* encodeThread_ = nullptr;
 };
