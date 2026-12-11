@@ -29,6 +29,12 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded runs: file-by-file pushes would otherwise leave
+# intermediate (half-updated tree) failures in the Actions list.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   core-linux:
     name: Core library + tests (Linux)
