@@ -1,0 +1,241 @@
+#include "ui/arabic_translator.hpp"
+
+#include <QLocale>
+#include <QSettings>
+
+#include <cstring>
+
+namespace lightplay::ui {
+namespace {
+
+struct Entry {
+    const char* context;
+    const char* source;
+    const char* arabic;
+};
+
+// Every user-visible tr() string in the application, translated.
+// Coverage is verified by extracting tr() literals from the sources and
+// diffing against this table (see docs/FEATURE_PARITY.md); keep the two
+// in sync when adding strings. Embedded instead of a .qm file so the
+// build needs no LinguistTools/lrelease (not guaranteed by the CI Qt
+// install) and no translation file can go missing at deployment.
+const Entry kEntries[] = {
+    {"QObject", "Fast, lightweight Windows 10 video player with precise audio control and a fixed sound ceiling.", "مشغّل فيديو سريع وخفيف لويندوز 10، بتحكّم دقيق في الصوت وسقف صوت ثابت."},
+    {"QObject", "Media file or stream URL to open.", "ملف وسائط أو رابط بث لفتحه."},
+    {"QObject", "Open a separate instance instead of forwarding to the running one.", "فتح نسخة منفصلة بدل تمرير الملف إلى النسخة العاملة."},
+    {"lightplay::player::MpvPlayer", "Could not open: %1", "تعذّر الفتح: %1"},
+    {"lightplay::player::MpvPlayer", "Player is not initialised.", "المشغّل غير مهيّأ."},
+    {"lightplay::player::MpvPlayer", "This build was compiled without libmpv support.", "هذه النسخة بُنيت دون دعم libmpv."},
+    {"lightplay::player::MpvPlayer", "libmpv could not be loaded: %1", "تعذّر تحميل libmpv: %1"},
+    {"lightplay::player::MpvPlayer", "libmpv is missing required client API symbols.", "تنقص libmpv رموز واجهة العميل المطلوبة."},
+    {"lightplay::player::MpvPlayer", "mpv_create failed.", "فشل mpv_create."},
+    {"lightplay::player::MpvPlayer", "mpv_initialize failed.", "فشل mpv_initialize."},
+    {"lightplay::ui::AudioSettingsPanel", "%1 Hz", "%1 هرتز"},
+    {"lightplay::ui::AudioSettingsPanel", "Anti-shouting", "منع الصراخ والزعيق"},
+    {"lightplay::ui::AudioSettingsPanel", "Ceiling level", "مستوى السقف"},
+    {"lightplay::ui::AudioSettingsPanel", "Dialogue boost", "تعزيز الحوار"},
+    {"lightplay::ui::AudioSettingsPanel", "Enable equalizer", "تفعيل المعادل الصوتي"},
+    {"lightplay::ui::AudioSettingsPanel", "Equalizer", "المعادل الصوتي"},
+    {"lightplay::ui::AudioSettingsPanel", "Fixed sound ceiling: loud audio never exceeds this level", "سقف صوت ثابت: لا يتجاوز الصوت العالي هذا المستوى أبدًا"},
+    {"lightplay::ui::AudioSettingsPanel", "Levelling: tame screams, shouting and fight scenes", "موازنة الصوت: ترويض الصراخ والزعيق ومشاهد الشجار"},
+    {"lightplay::ui::MainWindow", "%1 +5", "%1 +5"},
+    {"lightplay::ui::MainWindow", "%1 -5", "%1 -5"},
+    {"lightplay::ui::MainWindow", "%1%", "%1٪"},
+    {"lightplay::ui::MainWindow", "%1: %2", "%1: %2"},
+    {"lightplay::ui::MainWindow", "%1x", "%1×"},
+    {"lightplay::ui::MainWindow", "&Audio", "&الصوت"},
+    {"lightplay::ui::MainWindow", "&File", "&ملف"},
+    {"lightplay::ui::MainWindow", "&Open file(s)...", "&فتح ملف (ملفات)..."},
+    {"lightplay::ui::MainWindow", "&Playback", "&التشغيل"},
+    {"lightplay::ui::MainWindow", "&Quit", "&إنهاء"},
+    {"lightplay::ui::MainWindow", "&Subtitles", "الترجمة"},
+    {"lightplay::ui::MainWindow", "&Video", "&الفيديو"},
+    {"lightplay::ui::MainWindow", "&View", "&عرض"},
+    {"lightplay::ui::MainWindow", "(empty)", "(فارغ)"},
+    {"lightplay::ui::MainWindow", "+10s", "+10 ث"},
+    {"lightplay::ui::MainWindow", "-10s", "-10 ث"},
+    {"lightplay::ui::MainWindow", ">|", ">|"},
+    {"lightplay::ui::MainWindow", "A-B loop start: %1", "بداية تكرار A-B: %1"},
+    {"lightplay::ui::MainWindow", "A-B loop: %1 - %2", "تكرار A-B: %1 - %2"},
+    {"lightplay::ui::MainWindow", "A-B loop: clear", "تكرار A-B: مسح"},
+    {"lightplay::ui::MainWindow", "A-B loop: set point", "تكرار A-B: تعيين نقطة"},
+    {"lightplay::ui::MainWindow", "Add files", "إضافة ملفات"},
+    {"lightplay::ui::MainWindow", "Add folder", "إضافة مجلد"},
+    {"lightplay::ui::MainWindow", "Add media files", "إضافة ملفات وسائط"},
+    {"lightplay::ui::MainWindow", "Added %1 files from folder", "أُضيف %1 ملف من المجلد"},
+    {"lightplay::ui::MainWindow", "Always on top", "دائمًا في المقدمة"},
+    {"lightplay::ui::MainWindow", "Apply style to ASS subtitles", "تطبيق النمط على ترجمة ASS"},
+    {"lightplay::ui::MainWindow", "Aspect ratio", "نسبة أبعاد الصورة"},
+    {"lightplay::ui::MainWindow", "Audio delay +0.1 s", "تأخير الصوت +0.1 ثانية"},
+    {"lightplay::ui::MainWindow", "Audio delay -0.1 s", "تأخير الصوت -0.1 ثانية"},
+    {"lightplay::ui::MainWindow", "Audio delay reset", "إعادة تعيين تأخير الصوت"},
+    {"lightplay::ui::MainWindow", "Audio delay: %1 s", "تأخير الصوت: %1 ثانية"},
+    {"lightplay::ui::MainWindow", "Audio settings panel", "لوحة إعدادات الصوت"},
+    {"lightplay::ui::MainWindow", "Audio track", "المسار الصوتي"},
+    {"lightplay::ui::MainWindow", "Auto (system)", "تلقائي (النظام)"},
+    {"lightplay::ui::MainWindow", "Bold text", "نص عريض"},
+    {"lightplay::ui::MainWindow", "Borderless window", "نافذة بلا إطار"},
+    {"lightplay::ui::MainWindow", "Brightness", "السطوع"},
+    {"lightplay::ui::MainWindow", "Clear", "مسح"},
+    {"lightplay::ui::MainWindow", "Clear recent files", "مسح الملفات الأخيرة"},
+    {"lightplay::ui::MainWindow", "Contrast", "التباين"},
+    {"lightplay::ui::MainWindow", "Could not read playlist: %1", "تعذّرت قراءة قائمة التشغيل: %1"},
+    {"lightplay::ui::MainWindow", "Could not write playlist: %1", "تعذّرت كتابة قائمة التشغيل: %1"},
+    {"lightplay::ui::MainWindow", "Cyan", "سماوي"},
+    {"lightplay::ui::MainWindow", "Default", "افتراضي"},
+    {"lightplay::ui::MainWindow", "Deinterlace", "إزالة التشابك"},
+    {"lightplay::ui::MainWindow", "End of playlist", "انتهت قائمة التشغيل"},
+    {"lightplay::ui::MainWindow", "Flip horizontal (mirror)", "قلب أفقي (مرآة)"},
+    {"lightplay::ui::MainWindow", "Flip vertical", "قلب رأسي"},
+    {"lightplay::ui::MainWindow", "Font...", "الخط..."},
+    {"lightplay::ui::MainWindow", "Frame step", "خطوة إطار للأمام"},
+    {"lightplay::ui::MainWindow", "Frame step back", "خطوة إطار للخلف"},
+    {"lightplay::ui::MainWindow", "Full", "كاملة"},
+    {"lightplay::ui::MainWindow", "Fullscreen", "ملء الشاشة"},
+    {"lightplay::ui::MainWindow", "Fullscreen (F)", "ملء الشاشة (F)"},
+    {"lightplay::ui::MainWindow", "Gamma", "غاما"},
+    {"lightplay::ui::MainWindow", "Green", "أخضر"},
+    {"lightplay::ui::MainWindow", "Language", "اللغة"},
+    {"lightplay::ui::MainWindow", "Language will change after restarting LightPlay.", "ستتغيّر اللغة بعد إعادة تشغيل LightPlay."},
+    {"lightplay::ui::MainWindow", "LightPlay", "LightPlay"},
+    {"lightplay::ui::MainWindow", "LightPlay — %1", "LightPlay — %1"},
+    {"lightplay::ui::MainWindow", "Load playlist", "تحميل قائمة تشغيل"},
+    {"lightplay::ui::MainWindow", "Load playlist...", "تحميل قائمة تشغيل..."},
+    {"lightplay::ui::MainWindow", "Load subtitle file", "تحميل ملف ترجمة"},
+    {"lightplay::ui::MainWindow", "Load subtitle file...", "تحميل ملف ترجمة..."},
+    {"lightplay::ui::MainWindow", "Loop current file", "تكرار الملف الحالي"},
+    {"lightplay::ui::MainWindow", "Loop playlist", "تكرار قائمة التشغيل"},
+    {"lightplay::ui::MainWindow", "M3U playlist (*.m3u8 *.m3u)", "قائمة تشغيل M3U (*.m3u8 *.m3u)"},
+    {"lightplay::ui::MainWindow", "Media files (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac *.wav *.m3u *.m3u8 *.pls);;All files (*)", "ملفات الوسائط (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac *.wav *.m3u *.m3u8 *.pls);;كل الملفات (*)"},
+    {"lightplay::ui::MainWindow", "Media files (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac *.wav);;Playlists (*.m3u *.m3u8 *.pls);;All files (*)", "ملفات الوسائط (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac *.wav);;قوائم التشغيل (*.m3u *.m3u8 *.pls);;كل الملفات (*)"},
+    {"lightplay::ui::MainWindow", "Mini mode", "الوضع المصغّر"},
+    {"lightplay::ui::MainWindow", "Mini mode (View menu or Esc to exit)", "الوضع المصغّر (قائمة عرض أو Esc للخروج)"},
+    {"lightplay::ui::MainWindow", "Mirror on (uses extra CPU while active)", "المرآة مفعّلة (تستهلك معالجًا إضافيًا أثناء عملها)"},
+    {"lightplay::ui::MainWindow", "Move subtitles down", "تحريك الترجمة لأسفل"},
+    {"lightplay::ui::MainWindow", "Move subtitles up", "تحريك الترجمة لأعلى"},
+    {"lightplay::ui::MainWindow", "Mute", "كتم الصوت"},
+    {"lightplay::ui::MainWindow", "Next", "التالي"},
+    {"lightplay::ui::MainWindow", "Next chapter", "الفصل التالي"},
+    {"lightplay::ui::MainWindow", "Next in playlist", "التالي في قائمة التشغيل"},
+    {"lightplay::ui::MainWindow", "No media files found in %1", "لم يُعثر على ملفات وسائط في %1"},
+    {"lightplay::ui::MainWindow", "OK", "حسنًا"},
+    {"lightplay::ui::MainWindow", "Off", "إيقاف"},
+    {"lightplay::ui::MainWindow", "Open &URL / stream...", "فتح &رابط / بث..."},
+    {"lightplay::ui::MainWindow", "Open &folder...", "فتح &مجلد..."},
+    {"lightplay::ui::MainWindow", "Open URL", "فتح رابط"},
+    {"lightplay::ui::MainWindow", "Open folder", "فتح مجلد"},
+    {"lightplay::ui::MainWindow", "Open media file", "فتح ملف وسائط"},
+    {"lightplay::ui::MainWindow", "Orange", "برتقالي"},
+    {"lightplay::ui::MainWindow", "Outline thicker", "إطار أسمك"},
+    {"lightplay::ui::MainWindow", "Outline thinner", "إطار أرفع"},
+    {"lightplay::ui::MainWindow", "PNG image (*.png);;JPEG image (*.jpg)", "صورة PNG (*.png);;صورة JPEG (*.jpg)"},
+    {"lightplay::ui::MainWindow", "Pause", "إيقاف مؤقت"},
+    {"lightplay::ui::MainWindow", "Play", "تشغيل"},
+    {"lightplay::ui::MainWindow", "Play / pause", "تشغيل / إيقاف مؤقت"},
+    {"lightplay::ui::MainWindow", "Playback speed", "سرعة التشغيل"},
+    {"lightplay::ui::MainWindow", "Playback statistics", "إحصائيات التشغيل"},
+    {"lightplay::ui::MainWindow", "Playing: %1", "يُشغَّل الآن: %1"},
+    {"lightplay::ui::MainWindow", "Playlist", "قائمة التشغيل"},
+    {"lightplay::ui::MainWindow", "Playlist is empty: %1", "قائمة التشغيل فارغة: %1"},
+    {"lightplay::ui::MainWindow", "Playlist saved: %1", "حُفظت قائمة التشغيل: %1"},
+    {"lightplay::ui::MainWindow", "Playlists (*.m3u *.m3u8 *.pls);;All files (*)", "قوائم التشغيل (*.m3u *.m3u8 *.pls);;كل الملفات (*)"},
+    {"lightplay::ui::MainWindow", "Previous", "السابق"},
+    {"lightplay::ui::MainWindow", "Previous chapter", "الفصل السابق"},
+    {"lightplay::ui::MainWindow", "Previous in playlist", "السابق في قائمة التشغيل"},
+    {"lightplay::ui::MainWindow", "Ready", "جاهز"},
+    {"lightplay::ui::MainWindow", "Recent files", "الملفات الأخيرة"},
+    {"lightplay::ui::MainWindow", "Remove", "إزالة"},
+    {"lightplay::ui::MainWindow", "Reset rotation", "إعادة تعيين التدوير"},
+    {"lightplay::ui::MainWindow", "Reset style", "إعادة تعيين النمط"},
+    {"lightplay::ui::MainWindow", "Reset video adjustments", "إعادة تعيين تعديلات الفيديو"},
+    {"lightplay::ui::MainWindow", "Resumed at %1", "استُؤنف من %1"},
+    {"lightplay::ui::MainWindow", "Rotate 90 degrees", "تدوير 90 درجة"},
+    {"lightplay::ui::MainWindow", "Saturation", "تشبّع الألوان"},
+    {"lightplay::ui::MainWindow", "Save playlist", "حفظ قائمة التشغيل"},
+    {"lightplay::ui::MainWindow", "Save playlist...", "حفظ قائمة التشغيل..."},
+    {"lightplay::ui::MainWindow", "Save screenshot", "حفظ لقطة الشاشة"},
+    {"lightplay::ui::MainWindow", "Screenshot failed (no video?).", "فشلت لقطة الشاشة (لا يوجد فيديو؟)."},
+    {"lightplay::ui::MainWindow", "Screenshot saved: %1", "حُفظت لقطة الشاشة: %1"},
+    {"lightplay::ui::MainWindow", "Second subtitle track", "مسار الترجمة الثاني"},
+    {"lightplay::ui::MainWindow", "Show audio &waveform", "إظهار الموجة الصوتية"},
+    {"lightplay::ui::MainWindow", "Show subtitles", "إظهار الترجمة"},
+    {"lightplay::ui::MainWindow", "Shuffle playlist", "خلط قائمة التشغيل"},
+    {"lightplay::ui::MainWindow", "Speed: %1x", "السرعة: %1×"},
+    {"lightplay::ui::MainWindow", "Stop", "إيقاف"},
+    {"lightplay::ui::MainWindow", "Stream or page URL:", "رابط البث أو الصفحة:"},
+    {"lightplay::ui::MainWindow", "Subtitle delay +0.1 s", "تأخير الترجمة +0.1 ثانية"},
+    {"lightplay::ui::MainWindow", "Subtitle delay -0.1 s", "تأخير الترجمة -0.1 ثانية"},
+    {"lightplay::ui::MainWindow", "Subtitle delay reset", "إعادة تعيين تأخير الترجمة"},
+    {"lightplay::ui::MainWindow", "Subtitle delay: %1 s", "تأخير الترجمة: %1 ثانية"},
+    {"lightplay::ui::MainWindow", "Subtitle font", "خط الترجمة"},
+    {"lightplay::ui::MainWindow", "Subtitle font: %1", "خط الترجمة: %1"},
+    {"lightplay::ui::MainWindow", "Subtitle outline: %1", "إطار الترجمة: %1"},
+    {"lightplay::ui::MainWindow", "Subtitle size +", "حجم الترجمة +"},
+    {"lightplay::ui::MainWindow", "Subtitle size -", "حجم الترجمة -"},
+    {"lightplay::ui::MainWindow", "Subtitle style", "نمط الترجمة"},
+    {"lightplay::ui::MainWindow", "Subtitle style reset", "أُعيد تعيين نمط الترجمة"},
+    {"lightplay::ui::MainWindow", "Subtitle track", "مسار الترجمة"},
+    {"lightplay::ui::MainWindow", "Subtitles (*.srt *.ass *.ssa *.vtt *.smi *.sub);;All files (*)", "ملفات الترجمة (*.srt *.ass *.ssa *.vtt *.smi *.sub);;كل الملفات (*)"},
+    {"lightplay::ui::MainWindow", "Take screenshot", "أخذ لقطة شاشة"},
+    {"lightplay::ui::MainWindow", "Text colour", "لون النص"},
+    {"lightplay::ui::MainWindow", "The playback engine could not start.\n%1", "تعذّر بدء محرّك التشغيل.\n%1"},
+    {"lightplay::ui::MainWindow", "Track %1", "المسار %1"},
+    {"lightplay::ui::MainWindow", "Unmute", "إلغاء كتم الصوت"},
+    {"lightplay::ui::MainWindow", "Volume", "مستوى الصوت"},
+    {"lightplay::ui::MainWindow", "White", "أبيض"},
+    {"lightplay::ui::MainWindow", "Window opacity", "شفافية النافذة"},
+    {"lightplay::ui::MainWindow", "Yellow", "أصفر"},
+    {"lightplay::ui::MainWindow", "|<", "|<"},
+    {"lightplay::ui::WaveformWidget", "Audio waveform. Orange/red peaks are loud sections (screams, gunshots). Click to seek.", "الموجة الصوتية. القمم البرتقالية/الحمراء مقاطع عالية الصوت (صراخ، طلقات). انقر للانتقال."},
+    {"lightplay::ui::WaveformWidget", "Waveform appears here when enabled", "تظهر الموجة الصوتية هنا عند تفعيلها"},
+};
+
+QString savedLanguageCode() {
+    return QSettings()
+        .value(QStringLiteral("ui/language"), QStringLiteral("auto"))
+        .toString();
+}
+
+}  // namespace
+
+QString ArabicTranslator::translate(const char* context,
+                                    const char* sourceText,
+                                    const char* /*disambiguation*/,
+                                    int /*n*/) const {
+    if (context == nullptr || sourceText == nullptr) {
+        return QString();
+    }
+    for (const Entry& entry : kEntries) {
+        if (std::strcmp(entry.context, context) == 0 &&
+            std::strcmp(entry.source, sourceText) == 0) {
+            return QString::fromUtf8(entry.arabic);
+        }
+    }
+    return QString();  // fall back to the English source text
+}
+
+bool arabicUiSelected() {
+    const QString code = savedLanguageCode();
+    if (code == QStringLiteral("ar")) {
+        return true;
+    }
+    if (code == QStringLiteral("en")) {
+        return false;
+    }
+    return QLocale().language() == QLocale::Arabic;
+}
+
+bool rtlLayoutSelected() {
+    const QString code = savedLanguageCode();
+    if (code == QStringLiteral("ar")) {
+        return true;
+    }
+    if (code == QStringLiteral("en")) {
+        return false;
+    }
+    // Auto: mirror for Arabic and any other RTL system locale.
+    return QLocale().textDirection() == Qt::RightToLeft;
+}
+
+}  // namespace lightplay::ui
