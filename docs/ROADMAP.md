@@ -13,13 +13,13 @@ place; new files are added only when a feature genuinely needs one.
 | Anti-shouting levelling (screams/fights) | `audio/loudness`, `analysis/event_map` | 1 | Core done + tested |
 | Fixed sound ceiling, separate toggle | `audio/limiter`, panel toggle | 1 | Core done + tested; alimiter in mpv chain |
 | Pre-analysis mode (whole file first, zero screams) | `analysis` + envelope cache + riding | 1 | Wired 2026-12-11: segmented libmpv ao=pcm scan (no ffmpeg.exe), streaming analyser, cache, Arabic progress, riding, real waveform; Windows/target-PC verification pending |
-| Realtime mode (2 s analysis-ahead) | progressive analysis thread | 2 | Designed |
+| Realtime mode (2 s analysis-ahead) | `analysis/realtime` planner + progressive scan | 2 | Wired 2026-12-11: 10 s segments ahead of playhead (throttled +60 s), 30 s bounded ring (~48 KB), duck ramp 2 s→250 ms, pure gain; live streams ceiling-only (stated); Windows verification pending |
 | Optional waveform, loud peaks coloured | `waveform/peaks`, `WaveformWidget` | 1 | Real peaks from pre-analysis scan wired; Windows verification pending |
 | EQ / dialogue boost / downmix | `audio/equalizer`, `audio/downmix` | 1 | Core done; panel wired |
-| Subtitles incl. dual, delay, styling (optional/off) | libmpv/libass via `MpvPlayer` | 1–2 | Tracks/dual/delay/visibility/size + styling UI (colour/outline/position/bold/font/ASS-override) done; online search todo |
+| Subtitles incl. dual, delay, styling (optional/off) | libmpv/libass via `MpvPlayer` | 1–2 | Tracks/dual/delay/visibility/size + styling UI (colour/outline/position/bold/font/ASS-override) done; online search wired (OpenSubtitles, user's own API key) |
 | Tools: transcode / merge / trim / GIF | core `tools/encode_job` + second libmpv handle | 2 | Wired 2026-12-11: MP4/MKV/WebM/MP3/GIF/copy-trim/merge, progress+cancel, Arabic 216/216; Windows verification pending |
-| Web player servers in-program | yt-dlp resolver tier + direct HLS/DASH | 2 | Direct URL/HLS done; resolver tier todo; DRM honestly excluded |
-| Arabic UI + RTL | `src/ui/arabic_translator.*`, Language menu | 1 | Done 2026-12-11: 216/216 unique strings, embedded translator, media controls stay LTR by design |
+| Web player servers in-program | yt-dlp resolver tier + direct HLS/DASH | 2 | Wired 2026-12-11: yt-dlp 2026.12.06 pinned+SHA-256, download-on-first-use only, 1080p cap, JS-runtime detection; DRM honestly excluded |
+| Arabic UI + RTL | `src/ui/arabic_translator.*`, Language menu | 1 | Done 2026-12-11: 232/232 unique strings, embedded translator, media controls stay LTR by design |
 | Speech → Arabic text translation (API) | Gemini client, chunking, timing repair | 3 | Designed |
 | Learn burned-in subtitle style | OCR extraction + few-shot style/glossary | 3 | Designed |
 | Shell: associations, context menu, protocol | `packaging/lightplay.iss` | 2 | Script written (30 ext, Default Apps UX, no hash hacking); ISCC CI build todo |
