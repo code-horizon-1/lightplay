@@ -21,6 +21,15 @@ struct Entry {
 // build needs no LinguistTools/lrelease (not guaranteed by the CI Qt
 // install) and no translation file can go missing at deployment.
 const Entry kEntries[] = {
+    {"lightplay::ui::MainWindow", "Archive: %1 media file(s) added", "الأرشيف: أُضيف %1 ملف وسائط"},
+    {"lightplay::ui::MainWindow", "No playable media found in archive: %1", "لا توجد وسائط قابلة للتشغيل في الأرشيف: %1"},
+    {"lightplay::ui::MainWindow", "Encrypted archive entries are skipped", "تُتخطى عناصر الأرشيف المشفرة"},
+    {"lightplay::ui::MainWindow", "Theme", "السمة"},
+    {"lightplay::ui::MainWindow", "Dark", "داكنة"},
+    {"lightplay::ui::MainWindow", "Light", "فاتحة"},
+    {"lightplay::ui::AudioSettingsPanel", "Optional sound effects", "مؤثرات صوتية اختيارية"},
+    {"lightplay::ui::AudioSettingsPanel", "Bass", "الجهير (باس)"},
+    {"lightplay::ui::AudioSettingsPanel", "Stereo widener", "توسيع الستيريو"},
     {"lightplay::player::MpvPlayer", "Audio scan failed for: %1", "فشل مسح الصوت للملف: %1"},
     {"lightplay::ui::AudioSettingsPanel", "Pre-analyse whole file first (no scream ever reaches you)", "تحليل الملف كاملًا أولًا (لن يصلك أي صراخ أبدًا)"},
     {"lightplay::ui::MainWindow", "Analysing audio... %1%", "جارٍ تحليل الصوت... %1٪"},
@@ -29,7 +38,6 @@ const Entry kEntries[] = {
     {"lightplay::ui::MainWindow", "HTTP proxy URL (empty = no proxy):", "رابط وكيل HTTP (فارغ = بلا وكيل):"},
     {"lightplay::ui::MainWindow", "Pre-analysis needs a local file with known duration", "التحليل المسبق يحتاج ملفًا محليًا معلوم المدة"},
     {"lightplay::ui::MainWindow", "Pre-analysis ready: %1 loud section(s) tamed", "التحليل المسبق جاهز: رُوّض %1 مقطع عالٍ"},
-    {"lightplay::ui::MainWindow", "Pre-analysis supports 48 kHz stereo for now (file is %1 Hz, %2 channels)", "التحليل المسبق يدعم 48 كيلوهرتز ستيريو حاليًا (الملف %1 هرتز، %2 قناة)"},
     {"lightplay::ui::MainWindow", "Proxy must start with http://, https:// or socks5://", "يجب أن يبدأ الوكيل بـ http:// أو https:// أو socks5://"},
     {"lightplay::ui::MainWindow", "Proxy off", "الوكيل متوقف"},
     {"lightplay::ui::MainWindow", "Proxy set (applies to newly opened streams)", "عُيّن الوكيل (يسري على البثوث المفتوحة حديثًا)"},
@@ -126,7 +134,7 @@ const Entry kEntries[] = {
     {"lightplay::ui::MainWindow", "Loop current file", "تكرار الملف الحالي"},
     {"lightplay::ui::MainWindow", "Loop playlist", "تكرار قائمة التشغيل"},
     {"lightplay::ui::MainWindow", "M3U playlist (*.m3u8 *.m3u)", "قائمة تشغيل M3U (*.m3u8 *.m3u)"},
-    {"lightplay::ui::MainWindow", "Media files (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac *.wav *.m3u *.m3u8 *.pls);;All files (*)", "ملفات الوسائط (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac *.wav *.m3u *.m3u8 *.pls);;كل الملفات (*)"},
+    {"lightplay::ui::MainWindow", "Media files (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac *.wav *.m3u *.m3u8 *.pls *.zip *.rar *.7z);;All files (*)", "ملفات الوسائط (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac *.wav *.m3u *.m3u8 *.pls);;كل الملفات (*)"},
     {"lightplay::ui::MainWindow", "Media files (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac *.wav);;Playlists (*.m3u *.m3u8 *.pls);;All files (*)", "ملفات الوسائط (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac *.wav);;قوائم التشغيل (*.m3u *.m3u8 *.pls);;كل الملفات (*)"},
     {"lightplay::ui::MainWindow", "Mini mode", "الوضع المصغّر"},
     {"lightplay::ui::MainWindow", "Mini mode (View menu or Esc to exit)", "الوضع المصغّر (قائمة عرض أو Esc للخروج)"},
