@@ -136,6 +136,10 @@ public:
         bool eqEnabled = false;
         double eqGainDb[10] = {};
         double dialogueBoostDb = 0.0;
+        // FxSound-style colouring extras: optional, OFF (0) by default,
+        // never touch levelling/ceiling (pure-gain timbre rule).
+        double bassGainDb = 0.0;
+        double stereoWidener = 0.0;  // 0..1, stereo sources only
     };
     void applyAudioSettings(const AudioSettings& settings);
     // Ride the pre-analysis / realtime gain envelope (dB, <= 0 for ducking).
