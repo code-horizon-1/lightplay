@@ -55,8 +55,6 @@ protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
-    bool nativeEvent(const QByteArray& eventType, void* message,
-                     qintptr* result) override;
 
 private:
     void buildUi();
