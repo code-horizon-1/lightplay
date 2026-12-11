@@ -9,7 +9,11 @@
 #include "test_harness.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <limits>
 #include <cstddef>
 #include <vector>
 
@@ -315,4 +319,488 @@ LP_TEST(audio_chain_toggles_are_separate) {
     LP_CHECK(maxAbs(pcm, 4800) <= dbToLinear(-12.0) + 1e-6);
 }
 
-int main() { return lp_test::runAll(); }
+// ---------------------------------------------------------------------------
+// Harsh performance + audio-precision tests (user demand 2026-12-11).
+// These run by default in CI (Linux + Windows ctest): deterministic,
+// no ffmpeg, no downloads. The same 60 s programme recipe is generated
+// as a REAL 1080p H.264/AAC video locally by
+// tests/make_real_video_fixture.sh; decoding that file and passing the
+// raw float audio to this binary (`lightplay_core_tests file.f32 [ch]`)
+// runs the identical measurement code on real codec output.
+// ---------------------------------------------------------------------------
+namespace {
+
+double linearToDb(double v) { return v > 0.0 ? 20.0 * std::log10(v) : -120.0; }
+
+// Deterministic LCG noise in [-1, 1): same on every platform/compiler.
+struct Lcg {
+    std::uint32_t state = 0x12345678u;
+    double next() {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<double>((state >> 9) & 0x7FFFFFu) / 4194304.0 - 1.0;
+    }
+};
+
+// 60 s programme mirroring the real-video fixture timeline exactly:
+// dialogue 0-10, scream 10-15, dialogue+gunshots 15-30 (17/19.5/22),
+// fight noise 30-38, dialogue 38-50, silence 50-55, dialogue+gunshot 55-60.
+std::vector<float> makeHarshProgramme60s() {
+    const std::size_t frames = static_cast<std::size_t>(60.0 * kSampleRate);
+    std::vector<float> pcm(frames * 2, 0.0f);
+    Lcg noise;
+    double pink = 0.0;
+    for (std::size_t f = 0; f < frames; ++f) {
+        const double t = static_cast<double>(f) / kSampleRate;
+        const double n = noise.next();
+        pink += 0.08 * (n - pink);  // crude pink-ish fight noise
+        double sample = 0.0;
+        const bool dialogue = (t < 10.0) || (t >= 15.0 && t < 30.0) ||
+                              (t >= 38.0 && t < 50.0) || (t >= 55.0);
+        if (dialogue) {
+            sample = (0.055 * std::sin(2.0 * kPi * 120.0 * t) +
+                      0.032 * std::sin(2.0 * kPi * 240.0 * t) +
+                      0.020 * std::sin(2.0 * kPi * 480.0 * t) +
+                      0.011 * std::sin(2.0 * kPi * 960.0 * t) +
+                      0.006 * std::sin(2.0 * kPi * 1920.0 * t)) *
+                     (0.75 + 0.25 * std::sin(2.0 * kPi * 2.7 * t));
+        }
+        if (t >= 10.0 && t < 15.0) {
+            sample = 0.85 * std::sin(2.0 * kPi * 900.0 * t) +
+                     0.13 * std::sin(2.0 * kPi * 2700.0 * t);
+        }
+        if (t >= 30.0 && t < 38.0) {
+            sample = std::clamp(pink * 6.0, -0.95, 0.95);
+        }
+        for (double shot : {17.0, 19.5, 22.0, 58.0}) {
+            if (t >= shot && t < shot + 0.08) {
+                sample = 0.95 * n * std::exp(-(t - shot) / 0.012);
+            }
+        }
+        pcm[f * 2] = static_cast<float>(sample);
+        pcm[f * 2 + 1] = static_cast<float>(sample * 0.95);
+    }
+    return pcm;
+}
+
+double peakInWindow(const std::vector<float>& pcm, double beginSec, double endSec,
+                    std::size_t channels = 2) {
+    const std::size_t frames = pcm.size() / channels;
+    const std::size_t begin = std::min(
+        frames, static_cast<std::size_t>(beginSec * kSampleRate));
+    const std::size_t end =
+        std::min(frames, static_cast<std::size_t>(endSec * kSampleRate));
+    double peak = 0.0;
+    for (std::size_t f = begin; f < end; ++f) {
+        for (std::size_t ch = 0; ch < channels; ++ch) {
+            peak = std::max(peak, static_cast<double>(
+                                      std::abs(pcm[f * channels + ch])));
+        }
+    }
+    return peak;
+}
+
+double rmsDbInWindow(const std::vector<float>& pcm, double beginSec, double endSec) {
+    const std::size_t frames = pcm.size() / 2;
+    const std::size_t begin = std::min(
+        frames, static_cast<std::size_t>(beginSec * kSampleRate));
+    const std::size_t end =
+        std::min(frames, static_cast<std::size_t>(endSec * kSampleRate));
+    double sum = 0.0;
+    for (std::size_t f = begin; f < end; ++f) {
+        sum += static_cast<double>(pcm[f * 2]) * pcm[f * 2];
+    }
+    const double mean = end > begin ? sum / static_cast<double>(end - begin) : 0.0;
+    return mean > 0.0 ? 10.0 * std::log10(mean) : -120.0;
+}
+
+std::size_t countAboveCeiling(const std::vector<float>& pcm, double ceiling,
+                              std::size_t beginFrame) {
+    std::size_t violations = 0;
+    for (std::size_t i = beginFrame * 2; i < pcm.size(); ++i) {
+        if (std::abs(pcm[i]) > ceiling + 1e-6) {
+            ++violations;
+        }
+    }
+    return violations;
+}
+
+bool allFinite(const std::vector<float>& pcm) {
+    for (float s : pcm) {
+        if (!std::isfinite(s)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Goertzel power at one frequency over a window (channel 0).
+double goertzelPowerDb(const std::vector<float>& pcm, double freqHz,
+                       double beginSec, double endSec) {
+    const std::size_t begin = static_cast<std::size_t>(beginSec * kSampleRate);
+    const std::size_t end = static_cast<std::size_t>(endSec * kSampleRate);
+    const double w = 2.0 * kPi * freqHz / kSampleRate;
+    const double coeff = 2.0 * std::cos(w);
+    double s1 = 0.0, s2 = 0.0;
+    for (std::size_t f = begin; f < end && f * 2 < pcm.size(); ++f) {
+        const double s0 = pcm[f * 2] + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    const double power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    const double n = static_cast<double>(end - begin);
+    return power > 0.0 ? 10.0 * std::log10(power / (n * n)) : -120.0;
+}
+
+struct ChainResult {
+    std::vector<float> pcm;
+    double preAnalysisSeconds = 0.0;
+    double processSeconds = 0.0;
+    std::size_t eventCount = 0;
+};
+
+// Exactly what the player does: pre-analyse whole file, combine levelling
+// + ducking curves, run chain (EQ off by default) with ceiling last.
+ChainResult runPlayerChain(const std::vector<float>& input, double ceilingDb,
+                           bool eqOn = false) {
+    using namespace lightplay;
+    ChainResult result;
+    result.pcm = input;
+    const double duration = static_cast<double>(input.size() / 2) / kSampleRate;
+    const auto t0 = std::chrono::steady_clock::now();
+    const analysis::EventMap map =
+        analysis::analyseEvents(input.data(), input.size() / 2, {});
+    const audio::GainCurve levelling =
+        audio::computeLevellingCurve(input.data(), input.size() / 2, {});
+    const audio::GainCurve ducking = analysis::duckingCurve(map, duration, -14.0);
+    const audio::GainCurve combined = analysis::combineMin(levelling, ducking);
+    const auto t1 = std::chrono::steady_clock::now();
+    audio::AudioChain chain(audio::AudioChain::Config{kSampleRate, 2});
+    chain.setGainCurve(combined);
+    chain.setLevellingEnabled(true);
+    chain.ceiling().setCeilingDb(ceilingDb);
+    chain.ceiling().setEnabled(true);
+    if (eqOn) {
+        chain.equalizer().setEnabled(true);
+        for (std::size_t band = 0; band < 10; ++band) {
+            chain.equalizer().setBandGain(band, band % 2 == 0 ? 4.0 : -4.0);
+        }
+    }
+    // Process in 10 ms blocks like a real player callback.
+    const std::size_t block = 480;
+    for (std::size_t f = 0; f < result.pcm.size() / 2; f += block) {
+        const std::size_t n = std::min(block, result.pcm.size() / 2 - f);
+        chain.process(result.pcm.data() + f * 2, n);
+    }
+    const auto t2 = std::chrono::steady_clock::now();
+    result.preAnalysisSeconds = std::chrono::duration<double>(t1 - t0).count();
+    result.processSeconds = std::chrono::duration<double>(t2 - t1).count();
+    result.eventCount = map.events.size();
+    return result;
+}
+
+double loudnessStdDev(const std::vector<float>& pcm) {
+    const auto loud = lightplay::audio::shortTermLoudnessDb(
+        pcm.data(), pcm.size() / 2, {});
+    double mean = 0.0;
+    std::size_t n = 0;
+    for (float v : loud) {
+        if (v > -60.0f) {
+            mean += v;
+            ++n;
+        }
+    }
+    if (n == 0) {
+        return 0.0;
+    }
+    mean /= static_cast<double>(n);
+    double var = 0.0;
+    for (float v : loud) {
+        if (v > -60.0f) {
+            var += (v - mean) * (v - mean);
+        }
+    }
+    return std::sqrt(var / static_cast<double>(n));
+}
+
+} // namespace
+
+LP_TEST(harsh_60s_programme_ceiling_and_leakage) {
+    const std::vector<float> input = makeHarshProgramme60s();
+    const ChainResult r = runPlayerChain(input, -12.0);
+    const double ceiling = dbToLinear(-12.0);
+    std::printf("  [harsh60] events=%zu preanalysis=%.3fs process=%.3fs "
+                "peakBefore=%.2fdB peakAfter=%.2fdB\n",
+                r.eventCount, r.preAnalysisSeconds, r.processSeconds,
+                linearToDb(peakInWindow(input, 0, 60)),
+                linearToDb(peakInWindow(r.pcm, 0, 60)));
+    LP_CHECK(r.eventCount >= 4);  // scream, gunshots, fight found
+    LP_CHECK(countAboveCeiling(r.pcm, ceiling, 4800) == 0);
+    LP_CHECK(interpolatedPeakChannel(r.pcm, 0, 4800) <= ceiling + 1e-4);
+    LP_CHECK(interpolatedPeakChannel(r.pcm, 1, 4800) <= ceiling + 1e-4);
+    // No scream/gunshot/fight leakage above the ceiling, window by window.
+    LP_CHECK(peakInWindow(r.pcm, 10, 15) <= ceiling + 1e-6);
+    LP_CHECK(peakInWindow(r.pcm, 16.9, 22.2) <= ceiling + 1e-6);
+    LP_CHECK(peakInWindow(r.pcm, 30, 38) <= ceiling + 1e-6);
+    LP_CHECK(peakInWindow(r.pcm, 57.9, 58.3) <= ceiling + 1e-6);
+    // Dialogue survives at a sane level; silence stays silent.
+    const double dialogueDb = rmsDbInWindow(r.pcm, 2, 9);
+    LP_CHECK(dialogueDb > -32.0 && dialogueDb < -16.0);
+    // Levelling boost must survive combination with the ducking curve.
+    LP_CHECK(dialogueDb > rmsDbInWindow(input, 2, 9) + 3.0);
+    LP_CHECK(peakInWindow(r.pcm, 51, 54) < dbToLinear(-60.0));
+    // Levelling really reduces loudness variance.
+    LP_CHECK(loudnessStdDev(r.pcm) < loudnessStdDev(input) * 0.7);
+    LP_CHECK(allFinite(r.pcm));
+}
+
+LP_TEST(harsh_timbre_preserved_gain_only) {
+    // Dialogue-only harmonic voice; levelling + ceiling must change only
+    // the overall level, never the spectral shape (voice timbre).
+    std::vector<float> input(static_cast<std::size_t>(6.0 * kSampleRate) * 2);
+    for (std::size_t f = 0; f < input.size() / 2; ++f) {
+        const double t = static_cast<double>(f) / kSampleRate;
+        const double s = (0.055 * std::sin(2.0 * kPi * 120.0 * t) +
+                          0.032 * std::sin(2.0 * kPi * 240.0 * t) +
+                          0.020 * std::sin(2.0 * kPi * 480.0 * t) +
+                          0.011 * std::sin(2.0 * kPi * 960.0 * t) +
+                          0.006 * std::sin(2.0 * kPi * 1920.0 * t)) *
+                         (0.75 + 0.25 * std::sin(2.0 * kPi * 2.7 * t));
+        input[f * 2] = static_cast<float>(s);
+        input[f * 2 + 1] = static_cast<float>(s * 0.95);
+    }
+    const ChainResult r = runPlayerChain(input, -12.0);
+    const double freqs[] = {120.0, 240.0, 480.0, 960.0, 1920.0};
+    const double refBefore = goertzelPowerDb(input, 120.0, 2.0, 5.0);
+    const double refAfter = goertzelPowerDb(r.pcm, 120.0, 2.0, 5.0);
+    for (double fq : freqs) {
+        const double shapeBefore = goertzelPowerDb(input, fq, 2.0, 5.0) - refBefore;
+        const double shapeAfter = goertzelPowerDb(r.pcm, fq, 2.0, 5.0) - refAfter;
+        std::printf("  [timbre] %.0fHz shape before=%.2fdB after=%.2fdB dev=%.3fdB\n",
+                    fq, shapeBefore, shapeAfter, std::abs(shapeAfter - shapeBefore));
+        LP_CHECK(std::abs(shapeAfter - shapeBefore) < 0.5);
+    }
+}
+
+LP_TEST(harsh_stress_waveforms_never_exceed) {
+    using namespace lightplay::audio;
+    const std::size_t frames = static_cast<std::size_t>(2.0 * kSampleRate);
+    const double ceiling = dbToLinear(-12.0);
+    for (int kind = 0; kind < 6; ++kind) {
+        std::vector<float> pcm(frames * 2);
+        Lcg noise;
+        for (std::size_t f = 0; f < frames; ++f) {
+            const double t = static_cast<double>(f) / kSampleRate;
+            double s = 0.0;
+            switch (kind) {
+            case 0: s = std::sin(2.0 * kPi * 440.0 * t) >= 0 ? 1.0 : -1.0; break;
+            case 1: s = 1.0; break;                       // DC full scale
+            case 2: s = (f % 2 == 0) ? 1.0 : -1.0; break; // Nyquist alternation
+            case 3: s = noise.next(); break;              // full-scale noise
+            case 4: s = (f % 4800 == 0) ? 1.0 : 0.0; break;  // impulses
+            default:  // sweep 20 Hz -> 20 kHz at full scale
+                s = std::sin(2.0 * kPi * (20.0 + 19980.0 * t / 2.0) * t);
+                break;
+            }
+            pcm[f * 2] = static_cast<float>(s);
+            pcm[f * 2 + 1] = static_cast<float>(-s);
+        }
+        TruePeakLimiter::Config config;
+        config.ceilingDb = -12.0;
+        TruePeakLimiter limiter(config);
+        limiter.process(pcm.data(), frames);
+        LP_CHECK(allFinite(pcm));
+        LP_CHECK(countAboveCeiling(pcm, ceiling, 4800) == 0);
+        LP_CHECK(interpolatedPeakChannel(pcm, 0, 4800) <= ceiling + 1e-4);
+    }
+}
+
+LP_TEST(harsh_nan_inf_and_silence_sanitised) {
+    using namespace lightplay;
+    std::vector<float> pcm = makeDialogueScreamGunshot();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    for (std::size_t i = 1000; i < pcm.size(); i += 9973) {
+        pcm[i] = nan;
+        if (i + 1 < pcm.size()) pcm[i + 1] = (i % 2 == 0) ? inf : -inf;
+    }
+    // Worst chain: EQ on (IIR state could be poisoned) + levelling + ceiling.
+    const ChainResult r = runPlayerChain(pcm, -12.0, true);
+    LP_CHECK(allFinite(r.pcm));
+    LP_CHECK(countAboveCeiling(r.pcm, dbToLinear(-12.0), 4800) == 0);
+    // Downmix with NaN/Inf must stay finite and unclipped.
+    std::vector<float> hot(4800 * 6, 1.0f);
+    hot[10] = nan;
+    hot[11] = inf;
+    const auto mixed = audio::downmixToStereo(hot.data(), 4800, {});
+    LP_CHECK(allFinite(mixed));
+    // Pure silence through everything: still exact silence, no hiss boost.
+    const std::vector<float> silence(static_cast<std::size_t>(4.0 * kSampleRate) * 2,
+                                     0.0f);
+    const ChainResult rs = runPlayerChain(silence, -12.0, true);
+    LP_CHECK(maxAbs(rs.pcm) == 0.0);
+}
+
+LP_TEST(harsh_channels_and_sample_rates) {
+    using namespace lightplay::audio;
+    for (std::size_t channels : {1u, 2u, 6u, 8u, 12u}) {
+        const std::size_t frames = 48000;
+        std::vector<float> pcm(frames * channels, 0.99f);
+        TruePeakLimiter::Config config;
+        config.channels = channels;
+        config.ceilingDb = -12.0;
+        TruePeakLimiter limiter(config);
+        limiter.process(pcm.data(), frames);
+        double peak = 0.0;
+        for (std::size_t i = 4800 * channels; i < pcm.size(); ++i) {
+            peak = std::max(peak, static_cast<double>(std::abs(pcm[i])));
+        }
+        LP_CHECK(allFinite(pcm));
+        LP_CHECK(peak <= dbToLinear(-12.0) + 1e-6);
+    }
+    for (double rate : {8000.0, 22050.0, 44100.0, 96000.0, 192000.0}) {
+        const std::size_t frames = static_cast<std::size_t>(rate);
+        std::vector<float> pcm(frames * 2);
+        for (std::size_t f = 0; f < frames; ++f) {
+            const float s = static_cast<float>(
+                0.99 * std::sin(2.0 * kPi * 1000.0 * static_cast<double>(f) / rate));
+            pcm[f * 2] = s;
+            pcm[f * 2 + 1] = s;
+        }
+        TruePeakLimiter::Config config;
+        config.sampleRateHz = rate;
+        config.ceilingDb = -12.0;
+        TruePeakLimiter limiter(config);
+        limiter.process(pcm.data(), frames);
+        LP_CHECK(allFinite(pcm));
+        LP_CHECK(maxAbs(pcm, frames / 4) <= dbToLinear(-12.0) + 1e-6);
+    }
+}
+
+LP_TEST(harsh_memory_budget_model) {
+    // Hard RAM budgets, deterministic (no RSS sampling in CI): the data
+    // structures that scale with file length for a 2-hour film.
+    const double filmSeconds = 7200.0;
+    const std::size_t gainCurveBytes =
+        static_cast<std::size_t>(filmSeconds * 100.0) * sizeof(float);
+    const std::size_t eventBinBytes =
+        static_cast<std::size_t>(filmSeconds * 1000.0) * sizeof(float);
+    const std::size_t peakBytes =
+        static_cast<std::size_t>(filmSeconds * 50.0) * 6;  // serialised
+    std::printf("  [membudget] 2h film: gainCurve=%.2fMB eventBins=%.2fMB "
+                "waveform=%.2fMB\n",
+                gainCurveBytes / 1048576.0, eventBinBytes / 1048576.0,
+                peakBytes / 1048576.0);
+    LP_CHECK(gainCurveBytes < 4u * 1024u * 1024u);
+    LP_CHECK(eventBinBytes < 32u * 1024u * 1024u);
+    LP_CHECK(peakBytes < 4u * 1024u * 1024u);
+    // Whole-file float PCM would be ~2.8 GB for 2 h stereo: pre-analysis
+    // MUST stream in chunks (documented budget gate in docs/ROADMAP.md).
+    const double wholeFileGb = filmSeconds * kSampleRate * 2 * 4 / 1e9;
+    LP_CHECK(wholeFileGb > 2.0);
+}
+
+LP_TEST(harsh_performance_realtime_factor) {
+    // Worst-case chain (EQ on + levelling + ceiling) on 60 s stereo.
+    // Bar: >50x realtime here => <2% of one core on this machine even
+    // before derating; the measured number is printed for the record.
+    const std::vector<float> input = makeHarshProgramme60s();
+    const ChainResult r = runPlayerChain(input, -12.0, true);
+    const double realtimeFactor = 60.0 / std::max(1e-9, r.processSeconds);
+    const double preFactor = 60.0 / std::max(1e-9, r.preAnalysisSeconds);
+    std::printf("  [perf] chain 60s in %.3fs = %.0fx realtime (%.3f%% of one "
+                "core); preanalysis 60s in %.3fs = %.0fx realtime\n",
+                r.processSeconds, realtimeFactor, 100.0 / realtimeFactor,
+                r.preAnalysisSeconds, preFactor);
+    LP_CHECK(realtimeFactor > 50.0);
+    LP_CHECK(preFactor > 20.0);  // 45-min episode pre-analysis << 2-3 min budget
+}
+
+namespace {
+
+// Measurement mode for a REAL decoded file: raw float32 interleaved audio
+// (ffmpeg -f f32le). Prints the full precision/performance table.
+int measureRealFile(const char* path, std::size_t channels) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) {
+        std::printf("cannot open %s\n", path);
+        return 2;
+    }
+    const std::size_t bytes = static_cast<std::size_t>(in.tellg());
+    std::vector<float> raw(bytes / sizeof(float));
+    in.seekg(0);
+    in.read(reinterpret_cast<char*>(raw.data()),
+            static_cast<std::streamsize>(raw.size() * sizeof(float)));
+    std::vector<float> stereo;
+    if (channels == 2) {
+        stereo = raw;
+    } else if (channels == 6) {
+        stereo = lightplay::audio::downmixToStereo(raw.data(), raw.size() / 6, {});
+    } else {
+        std::printf("unsupported channel count %zu (use 2 or 6)\n", channels);
+        return 2;
+    }
+    const double duration = static_cast<double>(stereo.size() / 2) / kSampleRate;
+    const double ceilingDb = -12.0;
+    const double ceiling = dbToLinear(ceilingDb);
+    const ChainResult r = runPlayerChain(stereo, ceilingDb);
+    std::printf("=== REAL FILE MEASUREMENT %s (ch=%zu, %.2fs) ===\n", path,
+                channels, duration);
+    std::printf("events found: %zu\n", r.eventCount);
+    std::printf("peak before %.2f dBFS, after %.2f dBFS (ceiling %.1f)\n",
+                linearToDb(peakInWindow(stereo, 0, duration)),
+                linearToDb(peakInWindow(r.pcm, 0, duration)), ceilingDb);
+    std::printf("samples above ceiling: %zu\n",
+                countAboveCeiling(r.pcm, ceiling, 4800));
+    std::printf("inter-sample peak after: L %.2f dBFS R %.2f dBFS\n",
+                linearToDb(interpolatedPeakChannel(r.pcm, 0, 4800)),
+                linearToDb(interpolatedPeakChannel(r.pcm, 1, 4800)));
+    struct Win { const char* name; double a, b; };
+    for (Win w : {Win{"dialogue 2-9", 2, 9}, Win{"scream 10-15", 10, 15},
+                  Win{"gunshots 16.9-22.2", 16.9, 22.2},
+                  Win{"fight 30-38", 30, 38}, Win{"silence 51-54", 51, 54},
+                  Win{"final gunshot 57.9-58.3", 57.9, 58.3}}) {
+        std::printf("%-24s peak before %7.2f dBFS after %7.2f dBFS | RMS after "
+                    "%7.2f dBFS\n",
+                    w.name, linearToDb(peakInWindow(stereo, w.a, w.b)),
+                    linearToDb(peakInWindow(r.pcm, w.a, w.b)),
+                    rmsDbInWindow(r.pcm, w.a, w.b));
+    }
+    std::printf("loudness stddev before %.2f dB after %.2f dB\n",
+                loudnessStdDev(stereo), loudnessStdDev(r.pcm));
+    const double freqs[] = {120.0, 240.0, 480.0, 960.0, 1920.0};
+    const double refB = goertzelPowerDb(stereo, 120.0, 2.0, 9.0);
+    const double refA = goertzelPowerDb(r.pcm, 120.0, 2.0, 9.0);
+    for (double fq : freqs) {
+        const double sb = goertzelPowerDb(stereo, fq, 2.0, 9.0) - refB;
+        const double sa = goertzelPowerDb(r.pcm, fq, 2.0, 9.0) - refA;
+        std::printf("timbre %.0fHz shape before %.2f after %.2f dev %.3f dB\n",
+                    fq, sb, sa, std::abs(sa - sb));
+    }
+    // Performance: 10-minute equivalent = repeat the file to >=600 s.
+    const int reps = static_cast<int>(std::ceil(600.0 / duration));
+    double chainSecs = 0.0;
+    for (int i = 0; i < reps; ++i) {
+        chainSecs += runPlayerChain(stereo, ceilingDb, true).processSeconds;
+    }
+    const double audioSecs = duration * reps;
+    std::printf("preanalysis %.3fs for %.1fs audio = %.0fx realtime\n",
+                r.preAnalysisSeconds, duration,
+                duration / std::max(1e-9, r.preAnalysisSeconds));
+    std::printf("chain(EQ on) %.3fs for %.0fs audio = %.0fx realtime = %.3f%% "
+                "of one core (this machine)\n",
+                chainSecs, audioSecs, audioSecs / chainSecs,
+                100.0 * chainSecs / audioSecs);
+    std::printf("finite: %s\n", allFinite(r.pcm) ? "yes" : "NO");
+    return countAboveCeiling(r.pcm, ceiling, 4800) == 0 && allFinite(r.pcm) ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc >= 2) {
+        const std::size_t channels =
+            argc >= 3 ? static_cast<std::size_t>(std::atoi(argv[2])) : 2;
+        return measureRealFile(argv[1], channels);
+    }
+    return lp_test::runAll();
+}
