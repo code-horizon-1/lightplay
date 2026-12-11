@@ -50,7 +50,9 @@ std::vector<float> shortTermLoudnessDb(const float* interleaved, std::size_t fra
         for (std::size_t f = begin; f < end; ++f) {
             for (std::size_t ch = 0; ch < config.channels; ++ch) {
                 const double s = interleaved[f * config.channels + ch];
-                sum += s * s;
+                if (std::isfinite(s)) {
+                    sum += s * s;
+                }
             }
         }
         const std::size_t count = (end - begin) * config.channels;
@@ -144,15 +146,37 @@ GainCurve computeLevellingCurve(const float* interleaved, std::size_t frames,
 void applyGainCurve(float* interleaved, std::size_t frames, std::size_t channels,
                     double sampleRateHz, const GainCurve& curve,
                     double startTimeSeconds) noexcept {
-    if (interleaved == nullptr || channels == 0 || curve.gainDb.empty()) {
+    if (interleaved == nullptr || channels == 0 || curve.gainDb.empty() ||
+        !(sampleRateHz > 0.0)) {
         return;
     }
-    for (std::size_t f = 0; f < frames; ++f) {
+    // Gain is defined per hop (10 ms); interpolate the linear gain across
+    // each hop with one multiply-add per frame. The previous pow() per
+    // frame was the single most expensive line in the whole audio chain
+    // (harsh perf test, 2026-12-11).
+    const double framesPerHop = curve.hopMs * sampleRateHz / 1000.0;
+    std::size_t f = 0;
+    while (f < frames) {
         const double t = startTimeSeconds + static_cast<double>(f) / sampleRateHz;
-        const double gainLinear = std::pow(10.0, curve.gainDbAt(t) / 20.0);
-        for (std::size_t ch = 0; ch < channels; ++ch) {
-            interleaved[f * channels + ch] =
-                static_cast<float>(interleaved[f * channels + ch] * gainLinear);
+        const double gainNowDb = curve.gainDbAt(t);
+        const double gainNextDb =
+            curve.gainDbAt(t + curve.hopMs / 1000.0);
+        const double gainNow = std::pow(10.0, gainNowDb / 20.0);
+        const double gainNext = std::pow(10.0, gainNextDb / 20.0);
+        const std::size_t hopFrames = static_cast<std::size_t>(
+            std::max(1.0, std::round(framesPerHop)));
+        const std::size_t n = std::min(hopFrames, frames - f);
+        const double step = n > 0 ? (gainNext - gainNow) / static_cast<double>(n)
+                                  : 0.0;
+        double gain = gainNow;
+        for (std::size_t i = 0; i < n; ++i, ++f) {
+            for (std::size_t ch = 0; ch < channels; ++ch) {
+                float& sample = interleaved[f * channels + ch];
+                sample = std::isfinite(sample)
+                             ? static_cast<float>(sample * gain)
+                             : 0.0f;
+            }
+            gain += step;
         }
     }
 }
