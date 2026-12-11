@@ -27,13 +27,19 @@ moment you do. LightPlay is a player, so it can look ahead:
 - **Waveform view** ✅ (core + widget, optional/off by default): loud
   peaks coloured orange/red, click to seek, zero cost when off.
 - **Playback** 🚧: stock libmpv (LGPL) + FFmpeg 8.x, D3D11VA hardware
-  decode, Qt 6 Widgets custom-painted UI, Arabic RTL ready.
+  decode, Qt 6 Widgets custom-painted UI, Arabic RTL ready. Playlist
+  (files/folder/m3u/pls), recent files, resume position, track
+  selection (audio/subtitle/dual subtitle), speed, screenshot, aspect
+  ratio, rotate, fullscreen/mini mode are implemented; the full
+  QQ Player parity checklist is in
+  [docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md).
 - **Web streams** 📋: direct HLS/DASH plus yt-dlp resolution for most
   player servers. DRM services (Netflix etc.) cannot work in a custom
   pipeline — stated plainly, never promised.
 - **Speech → Arabic subtitles** 📋: Gemini audio API primary (NVIDIA ASR
   does not support Hindi/Arabic), burned-in subtitle style learning via OCR.
-- **Subtitles** 📋: libass, optional and off by default.
+- **Subtitles** 🚧: libass via libmpv, optional and off by default;
+  track/dual/delay/visibility implemented, styling UI planned.
 
 ## Performance budgets (target machine)
 
