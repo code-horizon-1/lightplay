@@ -272,6 +272,22 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settings) {
                        .arg(1.0 + std::clamp(settings.stereoWidener, 0.0, 1.0),
                             0, 'f', 2);
     }
+    if (settings.exciterAmount > 0.01) {
+        // FxSound Fidelity equivalent (clean-room lavfi aexciter):
+        // optional colouring, off by default, before ride+ceiling so
+        // the ceiling still caps anything it adds.
+        filters << QStringLiteral("aexciter=amount=%1:drive=5:freq=7500")
+                       .arg(std::clamp(settings.exciterAmount, 0.0, 1.0) * 2.0,
+                            0, 'f', 2);
+    }
+    if (settings.reverbAmount > 0.01) {
+        // FxSound Ambience equivalent (lavfi aecho, short room):
+        // optional colouring, off by default, before ride+ceiling.
+        filters << QStringLiteral(
+                       "aecho=in_gain=0.8:out_gain=%1:delays=80:decays=0.35")
+                       .arg(std::clamp(settings.reverbAmount, 0.0, 1.0) * 0.5,
+                            0, 'f', 2);
+    }
     filters << QStringLiteral("@ride:volume=volume=0dB");
     if (settings.ceilingEnabled) {
         // level=false is essential: alimiter's auto-makeup would otherwise
@@ -294,6 +310,29 @@ void MpvPlayer::setRidingGainDb(double gainDb) {
         QByteArray("volume=") + QByteArray::number(gainDb, 'f', 2) + "dB";
     const char* args[] = {"af-command", "ride", "volume", value.constData(), nullptr};
     command(args);
+}
+
+void MpvPlayer::setYtDlpPath(const QString& path, const QString& jsRuntime) {
+    if (!path.isEmpty()) {
+        setPropertyString("ytdl-path", path);
+    }
+    setPropertyString("ytdl", QStringLiteral("yes"));
+    if (!jsRuntime.isEmpty()) {
+        // yt-dlp needs an external JS runtime for full YouTube support
+        // (EJS challenges); pass it through mpv's raw-options bridge.
+        setPropertyString(
+            "ytdl-raw-options",
+            QStringLiteral("js-runtimes=%1").arg(jsRuntime));
+    }
+}
+
+void MpvPlayer::setWebQualityHeight(int maxHeight) {
+    const int h = std::clamp(maxHeight, 144, 1080);
+    setPropertyString(
+        "ytdl-format",
+        QStringLiteral("bestvideo[height<=?%1][vcodec^=avc1]+bestaudio/"
+                       "best[height<=?%1]/best")
+            .arg(h));
 }
 
 double MpvPlayer::positionSeconds() const {
