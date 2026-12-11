@@ -2941,17 +2941,17 @@ void MainWindow::learnSubtitleStyle() {
         return;
     }
     // Bounded: style examples are few-shot text, never a whole library.
-    const QByteArray data = file.read(256 * 1024);
+    const QByteArray exampleBytes = file.read(256 * 1024);
     const auto profile = subtitles::styleProfileFromExamples(
-        std::string_view(data.constData(),
-                         static_cast<std::size_t>(data.size())));
+        std::string_view(exampleBytes.constData(),
+                         static_cast<std::size_t>(exampleBytes.size())));
     if (profile.examples == 0) {
         showAlert(QMessageBox::Warning,
                   tr("No subtitle lines found in that file."));
         return;
     }
     QSettings().setValue(QStringLiteral("subtitles/styleExamples"),
-                         QString::fromUtf8(data));
+                         QString::fromUtf8(exampleBytes));
     showStatus(tr("Subtitle style learned from %1 example lines")
                    .arg(static_cast<qulonglong>(profile.examples)));
 }
