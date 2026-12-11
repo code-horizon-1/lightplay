@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QString>
 #include <QTimer>
+#include <QVector>
 
 class QLibrary;
 struct mpv_handle;
@@ -39,6 +40,49 @@ public:
     void seekSeconds(double seconds, bool relative = false);
     void setVolumePercent(double percent);
     void setSpeed(double factor);
+    [[nodiscard]] double speed() const;
+    void setMuted(bool muted);
+    [[nodiscard]] bool isMuted() const;
+
+    // Frame / chapter / loop control (QQ Player parity).
+    void frameStep();
+    void frameBackStep();
+    void nextChapter();
+    void previousChapter();
+    void setLoopFile(bool loop);
+    void setAbLoop(double startSeconds, double endSeconds);  // -1 clears a point
+    void clearAbLoop();
+
+    // Tracks. id <= 0 means "off" (mpv aid/sid/secondary-sid = no).
+    struct TrackInfo {
+        int id = 0;
+        QString type;   // "audio", "sub", "video"
+        QString title;
+        QString language;
+        QString codec;
+        bool selected = false;
+    };
+    [[nodiscard]] QVector<TrackInfo> tracks() const;
+    void setAudioTrack(int id);
+    void setSubtitleTrack(int id);
+    void setSecondarySubtitleTrack(int id);  // dual subtitles
+    void addSubtitleFile(const QString& path);
+    void addAudioFile(const QString& path);
+    void setSubtitleVisible(bool visible);
+    void setSubtitleDelaySeconds(double seconds);
+    void setSecondarySubtitleDelaySeconds(double seconds);
+    void setAudioDelaySeconds(double seconds);
+    void setSubtitleScale(double scale);
+    void setSubtitleFontSize(int points);
+
+    // Video adjustments.
+    void setAspectRatioOverride(const QString& ratio);  // "no", "16:9", ...
+    void setRotationDegrees(int degrees);               // 0/90/180/270
+    [[nodiscard]] int rotationDegrees() const;
+    void setDeinterlace(bool enabled);
+    // brightness/contrast/saturation/gamma/hue, each -100..100.
+    void setVideoAdjustment(const QString& name, int value);
+    bool screenshotToFile(const QString& path, bool includeSubtitles = true);
 
     // Audio chain inside mpv (v1): EQ bands + dialogue downmix are lavfi
     // strings; gain riding updates the labelled volume filter; the ceiling
@@ -65,6 +109,8 @@ signals:
     void positionChanged(double seconds);
     void durationChanged(double seconds);
     void playbackFinished();
+    void fileLoaded();
+    void pausedChanged(bool paused);
     void errorOccurred(const QString& message);
 
 private:
@@ -73,6 +119,9 @@ private:
     bool setOption(const char* name, const char* value);
     bool setPropertyDouble(const char* name, double value);
     bool setPropertyString(const char* name, const QString& value);
+    [[nodiscard]] QString propertyString(const char* name) const;
+    [[nodiscard]] double propertyDouble(const char* name, double fallback) const;
+    [[nodiscard]] bool propertyFlag(const char* name, bool fallback) const;
 
     QLibrary* library_ = nullptr;
     mpv_handle* handle_ = nullptr;
@@ -80,6 +129,7 @@ private:
     AudioSettings audioSettings_;
     double lastPosition_ = -1.0;
     double lastDuration_ = -1.0;
+    bool lastPaused_ = true;
 };
 
 } // namespace lightplay::player
