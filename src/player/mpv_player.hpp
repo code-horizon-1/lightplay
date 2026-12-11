@@ -5,6 +5,8 @@
 #include <QTimer>
 #include <QVector>
 
+#include <atomic>
+
 class QLibrary;
 struct mpv_handle;
 
@@ -84,6 +86,27 @@ public:
     void setSubtitleFont(const QString& family);  // empty = mpv default
     void setSubtitlePosition(int percent);        // sub-pos, 0..150
     void setSubtitleAssOverride(bool force);
+    // Subtitle charset: "auto" (uchardet) or a codepage ("cp1256",
+    // "gbk", ...); "+cp1256" forces recoding. Applies to subtitles
+    // loaded after the change (mpv sub-codepage).
+    void setSubtitleCodepage(const QString& codepage);
+    // HTTP proxy for streams ("http://host:port"); empty clears it.
+    // Applies to streams opened after the change (mpv http-proxy).
+    void setHttpProxy(const QString& proxyUrl);
+
+    // Pre-analysis scan support: decode one segment [start, start+length)
+    // of a local file to a WAV file with a SECOND libmpv handle
+    // (vo=null, ao=pcm), so playback is never disturbed and no ffmpeg.exe
+    // needs shipping - libmpv-2.dll is the only decoder in the bundle.
+    // Segmented (caller uses ~60 s) so temp disk stays ~11 MB stereo
+    // instead of ~1.4 GB for a whole 2 h film. audioTrackId <= 0 = auto.
+    // cancelFlag (optional) is polled while decoding. Blocking: call
+    // from a worker thread, never the UI thread.
+    bool dumpAudioSegmentToWav(const QString& path, double startSeconds,
+                               double lengthSeconds, int audioTrackId,
+                               const QString& wavPath,
+                               const std::atomic<bool>* cancelFlag,
+                               QString* errorOut);
 
     // Video adjustments.
     void setAspectRatioOverride(const QString& ratio);  // "no", "16:9", ...
