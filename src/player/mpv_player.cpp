@@ -643,6 +643,74 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
 #endif
 }
 
+bool MpvPlayer::encodeFiles(const QStringList& inputs,
+                            const QVector<QPair<QString, QString>>& options,
+                            const std::atomic<bool>* cancelFlag,
+                            const std::function<void(int)>& progress) {
+#ifdef LIGHTPLAY_WITH_LIBMPV
+    if (fnCreate == nullptr || inputs.isEmpty()) {
+        return false;
+    }
+    mpv_handle* enc = fnCreate();
+    if (enc == nullptr) {
+        return false;
+    }
+    for (const auto& option : options) {
+        fnSetOptionString(enc, option.first.toUtf8().constData(),
+                          option.second.toUtf8().constData());
+    }
+    bool ok = fnInitialize(enc) >= 0;
+    if (ok) {
+        for (int i = 0; i < inputs.size() && ok; ++i) {
+            const QByteArray utf8 = inputs.at(i).toUtf8();
+            const char* args[] = {"loadfile", utf8.constData(),
+                                  i == 0 ? "replace" : "append-play", nullptr};
+            ok = fnCommand(enc, args) >= 0;
+        }
+    }
+    int finished = 0;
+    bool sawError = false;
+    while (ok && !sawError && finished < inputs.size()) {
+        if (cancelFlag != nullptr && cancelFlag->load()) {
+            break;
+        }
+        MpvEvent* event = fnWaitEvent(enc, 0.25);
+        if (progress) {
+            double percent = -1.0;
+            if (fnGetProperty(enc, "percent-pos", kMpvFormatDouble,
+                              &percent) >= 0 &&
+                percent >= 0.0) {
+                const double overall =
+                    (finished * 100.0 + percent) / inputs.size();
+                progress(static_cast<int>(std::clamp(overall, 0.0, 100.0)));
+            }
+        }
+        if (event == nullptr || event->eventId == 0) {
+            continue;
+        }
+        if (event->eventId == kMpvEventEndFile) {
+            const auto* endFile =
+                static_cast<const MpvEventEndFile*>(event->data);
+            if (endFile != nullptr && endFile->reason == 0) {
+                ++finished;
+            } else if (endFile != nullptr && endFile->reason == 5) {
+                // redirect: next playlist entry, not an error
+            } else {
+                sawError = true;
+            }
+        }
+    }
+    fnTerminateDestroy(enc);
+    return ok && !sawError && finished >= inputs.size();
+#else
+    Q_UNUSED(inputs);
+    Q_UNUSED(options);
+    Q_UNUSED(cancelFlag);
+    Q_UNUSED(progress);
+    return false;
+#endif
+}
+
 void MpvPlayer::setVideoFlip(bool horizontal, bool vertical) {
     if (handle_ == nullptr) {
         return;  // state stays unset; applyVideoFlip retries after init
