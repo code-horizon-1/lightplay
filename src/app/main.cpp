@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QSettings>
 #include <QLocalServer>
 #include <QLocalSocket>
 
@@ -25,6 +26,9 @@ int main(int argc, char* argv[]) {
     QApplication::setLayoutDirection(
         lightplay::ui::rtlLayoutSelected() ? Qt::RightToLeft
                                            : Qt::LeftToRight);
+    lightplay::ui::setLightTheme(
+        QSettings().value(QStringLiteral("ui/theme"), QStringLiteral("dark"))
+                .toString() == QStringLiteral("light"));
     QApplication::setPalette(lightplay::ui::makePalette(lightplay::ui::theme()));
 
     QCommandLineParser parser;
