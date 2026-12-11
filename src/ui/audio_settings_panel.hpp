@@ -20,14 +20,20 @@ public:
     explicit AudioSettingsPanel(QWidget* parent = nullptr);
 
     [[nodiscard]] player::MpvPlayer::AudioSettings settings() const;
+    [[nodiscard]] bool preAnalysisEnabled() const;
+    void setPreAnalysisEnabled(bool enabled);
+    void setPreAnalysisStatus(const QString& text);
 
 signals:
     void settingsChanged(const player::MpvPlayer::AudioSettings& settings);
+    void preAnalysisToggled(bool enabled);
 
 private:
     void emitSettings();
 
     QCheckBox* levellingCheck_ = nullptr;
+    QCheckBox* preAnalysisCheck_ = nullptr;
+    QLabel* preAnalysisStatus_ = nullptr;
     QCheckBox* ceilingCheck_ = nullptr;
     QCheckBox* eqCheck_ = nullptr;
     QSlider* ceilingSlider_ = nullptr;
