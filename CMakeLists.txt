@@ -57,7 +57,7 @@ endif()
 # Qt Widgets application (Windows target; also builds on Linux for dev)
 # ---------------------------------------------------------------------------
 if(LIGHTPLAY_BUILD_UI)
-    find_package(Qt6 6.5 COMPONENTS Widgets QUIET)
+    find_package(Qt6 6.5 COMPONENTS Widgets Network QUIET)
     if(Qt6_FOUND)
         set(CMAKE_AUTOMOC ON)
         add_executable(LightPlay WIN32
@@ -69,7 +69,7 @@ if(LIGHTPLAY_BUILD_UI)
             src/player/mpv_player.cpp
         )
         target_include_directories(LightPlay PRIVATE src)
-        target_link_libraries(LightPlay PRIVATE LightPlay::core Qt6::Widgets)
+        target_link_libraries(LightPlay PRIVATE LightPlay::core Qt6::Widgets Qt6::Network)
         if(LIGHTPLAY_WITH_LIBMPV)
             target_compile_definitions(LightPlay PRIVATE LIGHTPLAY_WITH_LIBMPV=1)
         endif()
