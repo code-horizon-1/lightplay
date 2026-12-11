@@ -8,6 +8,7 @@
 #include <QActionGroup>
 #include <QCloseEvent>
 #include <QCryptographicHash>
+#include <QDataStream>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -27,6 +28,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSettings>
@@ -36,11 +38,17 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTextStream>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
+#include <memory>
+#include <vector>
+#include <cstdint>
+#include <cstring>
 #include <functional>
 
 namespace lightplay::ui {
@@ -72,6 +80,105 @@ bool isUrl(const QString& pathOrUrl) {
            pathOrUrl.startsWith(QStringLiteral("rtsp://"));
 }
 
+
+// Stream one dumped WAV segment into the analyser in bounded chunks.
+// Supports PCM 16/24/32-bit int and 32-bit float, incl. WAVE_FORMAT_
+// EXTENSIBLE (ao=pcm writes plain WAV; format tag read from fmt chunk).
+bool feedWavSegment(QFile& file, analysis::StreamingAnalyser& analyser,
+                    std::size_t& channelsOut, double& sampleRateOut) {
+    const auto readExact = [&file](char* dst, qint64 n) {
+        return file.read(dst, n) == n;
+    };
+    char header[12];
+    if (!readExact(header, 12) || std::memcmp(header, "RIFF", 4) != 0 ||
+        std::memcmp(header + 8, "WAVE", 4) != 0) {
+        return false;
+    }
+    int formatTag = 0;
+    int channels = 0;
+    int sampleRate = 0;
+    int bitsPerSample = 0;
+    bool haveFmt = false;
+    while (!file.atEnd()) {
+        char chunkHeader[8];
+        if (!readExact(chunkHeader, 8)) {
+            return false;
+        }
+        std::uint32_t chunkSize = 0;
+        std::memcpy(&chunkSize, chunkHeader + 4, 4);
+        if (std::memcmp(chunkHeader, "fmt ", 4) == 0) {
+            QByteArray fmt = file.read(chunkSize);
+            if (fmt.size() < 16) {
+                return false;
+            }
+            std::memcpy(&formatTag, fmt.constData(), 2);
+            std::memcpy(&channels, fmt.constData() + 2, 2);
+            std::memcpy(&sampleRate, fmt.constData() + 4, 4);
+            std::memcpy(&bitsPerSample, fmt.constData() + 14, 2);
+            if (formatTag == 0xFFFE && fmt.size() >= 40) {  // extensible
+                std::memcpy(&formatTag, fmt.constData() + 24, 2);
+            }
+            haveFmt = channels > 0 && sampleRate > 0;
+            if (chunkSize % 2 == 1) {
+                file.seek(file.pos() + 1);
+            }
+        } else if (std::memcmp(chunkHeader, "data", 4) == 0) {
+            if (!haveFmt) {
+                return false;
+            }
+            channelsOut = static_cast<std::size_t>(channels);
+            sampleRateOut = static_cast<double>(sampleRate);
+            const int bytesPerSample = bitsPerSample / 8;
+            if (bytesPerSample <= 0) {
+                return false;
+            }
+            const qint64 frameBytes = static_cast<qint64>(bytesPerSample) * channels;
+            qint64 remaining = chunkSize;
+            std::vector<float> pcm;
+            pcm.reserve(262144);
+            while (remaining > 0) {
+                const qint64 want = std::min<qint64>(remaining, 1 << 20);
+                const QByteArray raw = file.read(want - want % frameBytes);
+                if (raw.isEmpty()) {
+                    break;
+                }
+                remaining -= raw.size();
+                const std::size_t frames =
+                    static_cast<std::size_t>(raw.size() / frameBytes);
+                pcm.resize(frames * static_cast<std::size_t>(channels));
+                for (std::size_t i = 0; i < pcm.size(); ++i) {
+                    const char* src = raw.constData() + i * bytesPerSample;
+                    float value = 0.0f;
+                    if (formatTag == 3 && bitsPerSample == 32) {
+                        std::memcpy(&value, src, 4);
+                    } else if (bitsPerSample == 16) {
+                        std::int16_t v = 0;
+                        std::memcpy(&v, src, 2);
+                        value = v / 32768.0f;
+                    } else if (bitsPerSample == 24) {
+                        std::int32_t v = static_cast<std::uint8_t>(src[0]) |
+                                         (static_cast<std::uint8_t>(src[1]) << 8) |
+                                         (static_cast<std::int8_t>(src[2]) << 16);
+                        value = static_cast<float>(v) / 8388608.0f;
+                    } else if (bitsPerSample == 32) {
+                        std::int32_t v = 0;
+                        std::memcpy(&v, src, 4);
+                        value = static_cast<float>(v / 2147483648.0);
+                    } else {
+                        return false;
+                    }
+                    pcm[i] = value;
+                }
+                analyser.addChunk(pcm.data(), frames);
+            }
+            return true;
+        } else {
+            file.seek(file.pos() + chunkSize + (chunkSize % 2));
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
@@ -81,6 +188,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     buildUi();
     buildMenus();
     loadSettings();
+    audioPanel_->setPreAnalysisEnabled(
+        QSettings().value(QStringLiteral("audio/preAnalysis"), false).toBool());
 
     connect(&player_, &player::MpvPlayer::positionChanged, this,
             [this](double seconds) {
@@ -89,6 +198,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                         static_cast<int>(seconds / durationSeconds_ * 10000.0));
                 }
                 waveform_->setPositionSeconds(seconds);
+                updateRidingGain(seconds);
                 updateTimeLabel();
                 const qint64 now = QDateTime::currentMSecsSinceEpoch();
                 if (now - lastResumeSaveMs_ > 5000) {
@@ -100,6 +210,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             [this](double seconds) {
                 durationSeconds_ = seconds;
                 waveform_->setDurationSeconds(seconds);
+                if (seconds > 0.0) {
+                    maybeStartPreAnalysis();  // duration may arrive late
+                }
                 updateTimeLabel();
             });
     connect(&player_, &player::MpvPlayer::pausedChanged, this,
@@ -108,6 +221,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             });
     connect(&player_, &player::MpvPlayer::fileLoaded, this, [this] {
         rebuildTrackMenus();
+        maybeStartPreAnalysis();
         if (pendingResumeSeconds_ > 1.0) {
             player_.seekSeconds(pendingResumeSeconds_);
             showStatus(tr("Resumed at %1").arg(formatTime(pendingResumeSeconds_)));
@@ -131,12 +245,36 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(audioPanel_, &AudioSettingsPanel::settingsChanged, this,
             [this](const player::MpvPlayer::AudioSettings& settings) {
                 player_.applyAudioSettings(settings);
+                lastRidingGainDb_ = 0.0;  // chain rebuild resets @ride
+                updateRidingGain(player_.positionSeconds());
+            });
+    connect(audioPanel_, &AudioSettingsPanel::preAnalysisToggled, this,
+            [this](bool enabled) {
+                QSettings().setValue(QStringLiteral("audio/preAnalysis"),
+                                     enabled);
+                if (enabled) {
+                    maybeStartPreAnalysis();
+                } else {
+                    cancelPreAnalysis();
+                    hasPreAnalysis_ = false;
+                    player_.setRidingGainDb(0.0);
+                    lastRidingGainDb_ = 0.0;
+                    audioPanel_->setPreAnalysisStatus(QString());
+                }
             });
     connect(waveform_, &WaveformWidget::seekRequested, this,
             [this](double seconds) { player_.seekSeconds(seconds); });
 }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow() {
+    // Join the scan worker before members die: it captures `this` and
+    // uses player_'s libmpv symbols. Cancellation is polled every
+    // 250 ms in the dump loop, so this wait is short.
+    cancelPreAnalysis();
+    if (scanThread_ != nullptr && scanThread_->isRunning()) {
+        scanThread_->wait();
+    }
+}
 
 bool MainWindow::isSubtitleFile(const QString& path) {
     static const QStringList extensions = {
@@ -311,6 +449,11 @@ void MainWindow::buildUi() {
     connect(clearButton, &QPushButton::clicked, this,
             [this] { clearPlaylist(); });
 
+    scanProgress_ = new QProgressBar(this);
+    scanProgress_->setRange(0, 100);
+    scanProgress_->setMaximumWidth(220);
+    scanProgress_->setVisible(false);
+    statusBar()->addPermanentWidget(scanProgress_);
     statusBar()->showMessage(tr("Ready"));
 }
 
@@ -341,6 +484,12 @@ void MainWindow::buildMenus() {
         flipVertical_ =
             settings.value(QStringLiteral("video/flipVertical"), false)
                 .toBool();
+        subtitleCodepage_ =
+            settings.value(QStringLiteral("subtitle/codepage"),
+                           QStringLiteral("auto"))
+                .toString();
+        httpProxy_ =
+            settings.value(QStringLiteral("network/httpProxy")).toString();
     }
     QMenu* fileMenu = menuBar()->addMenu(tr("&File"));
     QAction* openAction = fileMenu->addAction(tr("&Open file(s)..."));
@@ -398,6 +547,34 @@ void MainWindow::buildMenus() {
     screenshotAction->setShortcut(Qt::Key_S);
     connect(screenshotAction, &QAction::triggered, this,
             [this] { takeScreenshot(); });
+    fileMenu->addSeparator();
+    QAction* proxyAction = fileMenu->addAction(tr("Proxy settings..."));
+    connect(proxyAction, &QAction::triggered, this, [this] {
+        bool ok = false;
+        const QString proxy = QInputDialog::getText(
+            this, tr("Proxy settings"),
+            tr("HTTP proxy URL (empty = no proxy):"), QLineEdit::Normal,
+            httpProxy_, &ok);
+        if (!ok) {
+            return;
+        }
+        const QString trimmed = proxy.trimmed();
+        if (!trimmed.isEmpty() &&
+            !trimmed.startsWith(QStringLiteral("http://")) &&
+            !trimmed.startsWith(QStringLiteral("https://")) &&
+            !trimmed.startsWith(QStringLiteral("socks5://"))) {
+            showAlert(QMessageBox::Warning,
+                      tr("Proxy must start with http://, https:// or socks5://"));
+            return;
+        }
+        httpProxy_ = trimmed;
+        QSettings().setValue(QStringLiteral("network/httpProxy"), httpProxy_);
+        ensurePlayerInitialised();
+        player_.setHttpProxy(httpProxy_);
+        showStatus(httpProxy_.isEmpty()
+                       ? tr("Proxy off")
+                       : tr("Proxy set (applies to newly opened streams)"));
+    });
     fileMenu->addSeparator();
     QAction* quitAction = fileMenu->addAction(tr("&Quit"));
     quitAction->setShortcut(QKeySequence::Quit);
@@ -665,6 +842,35 @@ void MainWindow::buildMenus() {
         showStatus(tr("Subtitle style reset"));
     });
 
+    QMenu* subEncodingMenu = subtitleMenu->addMenu(tr("Subtitle encoding"));
+    auto* subEncodingGroup = new QActionGroup(this);
+    subEncodingGroup->setExclusive(true);
+    const QVector<QPair<QString, QString>> subEncodings = {
+        {QStringLiteral("auto"), tr("Auto-detect")},
+        {QStringLiteral("utf-8"), QStringLiteral("UTF-8")},
+        {QStringLiteral("cp1256"), tr("Windows-1256 (Arabic)")},
+        {QStringLiteral("+cp1256"), tr("Force Windows-1256 (Arabic)")},
+        {QStringLiteral("gbk"), QStringLiteral("GBK")},
+        {QStringLiteral("big5"), QStringLiteral("Big5")},
+        {QStringLiteral("shift_jis"), QStringLiteral("Shift-JIS")},
+        {QStringLiteral("cp1252"), QStringLiteral("Windows-1252")},
+        {QStringLiteral("koi8-r"), QStringLiteral("KOI8-R")}};
+    for (const auto& encoding : subEncodings) {
+        QAction* action = subEncodingMenu->addAction(encoding.second);
+        action->setCheckable(true);
+        action->setChecked(encoding.first == subtitleCodepage_);
+        subEncodingGroup->addAction(action);
+        const QString codepage = encoding.first;
+        connect(action, &QAction::triggered, this, [this, codepage] {
+            subtitleCodepage_ = codepage;
+            QSettings().setValue(QStringLiteral("subtitle/codepage"), codepage);
+            ensurePlayerInitialised();
+            player_.setSubtitleCodepage(codepage);
+            showStatus(tr("Subtitle encoding: %1 (reload subtitle to apply)")
+                           .arg(codepage));
+        });
+    }
+
     QMenu* videoMenu = menuBar()->addMenu(tr("&Video"));
     QMenu* aspectMenu = videoMenu->addMenu(tr("Aspect ratio"));
     auto* aspectGroup = new QActionGroup(this);
@@ -808,8 +1014,13 @@ void MainWindow::buildMenus() {
     QAction* waveformAction = viewMenu->addAction(tr("Show audio &waveform"));
     waveformAction->setCheckable(true);
     waveformAction->setChecked(false);  // optional, off by default
-    connect(waveformAction, &QAction::toggled, this,
-            [this](bool visible) { waveform_->setVisible(visible); });
+    connect(waveformAction, &QAction::toggled, this, [this](bool visible) {
+        waveform_->setVisible(visible);
+        if (visible && !hasPreAnalysis_) {
+            showStatus(tr("Enable pre-analysis to see the real waveform"));
+            maybeStartPreAnalysis();
+        }
+    });
     viewMenu->addSeparator();
     QMenu* languageMenu = viewMenu->addMenu(tr("Language"));
     auto* languageGroup = new QActionGroup(this);
@@ -871,6 +1082,8 @@ void MainWindow::ensurePlayerInitialised() {
     player_.setSpeed(
         settings.value(QStringLiteral("player/speed"), 1.0).toDouble());
     player_.setSubtitleVisible(false);  // subtitles off by default
+    player_.setHttpProxy(httpProxy_);
+    player_.setSubtitleCodepage(subtitleCodepage_);
     applySubtitleStyle();
     applyVideoFlip();
 }
@@ -892,6 +1105,9 @@ void MainWindow::openFile(const QString& pathOrUrl) {
     if (!playerInitialised_) {
         return;
     }
+    cancelPreAnalysis();
+    hasPreAnalysis_ = false;
+    waveform_->clear();
     currentPath_ = pathOrUrl;
     pendingResumeSeconds_ =
         isUrl(pathOrUrl) ? 0.0 : savedResumePosition(pathOrUrl);
@@ -1383,6 +1599,7 @@ void MainWindow::showEvent(QShowEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    cancelPreAnalysis();
     saveResumePosition();
     saveSettings();
     QMainWindow::closeEvent(event);
@@ -1468,6 +1685,319 @@ void MainWindow::updateTimeLabel() {
     timeLabel_->setText(QStringLiteral("%1 / %2")
                             .arg(formatTime(player_.positionSeconds()),
                                  formatTime(durationSeconds_)));
+}
+
+
+// --- Pre-analysis scan pipeline -------------------------------------------
+// Research summary (2026-12-11): the shipped bundle contains only
+// libmpv-2.dll (no ffmpeg.exe). Stock libmpv decodes audio to a WAV via
+// a second handle with vo=null + ao=pcm + ao-pcm-file (mpv manual, AO
+// drivers; ao-pcm-file/ao-pcm-waveheader options). Whole-file WAV would
+// be ~1.4 GB temp disk for 2 h, so we dump 60 s segments (~11 MB
+// stereo), stream each into StreamingAnalyser in <=1 MB reads, and
+// delete it. RAM: analyser state ~5.8 MB/2 h + one segment buffer,
+// far under the 64 MB gate. Results cache on disk keyed by
+// path+size+mtime+ceiling+levelling, so replay is instant.
+
+QString MainWindow::preAnalysisCachePath(const QString& path) const {
+    const QFileInfo info(path);
+    const auto settings = audioPanel_->settings();
+    const QString key = QStringLiteral("%1|%2|%3|%4|%5")
+                            .arg(info.absoluteFilePath())
+                            .arg(info.size())
+                            .arg(info.lastModified().toMSecsSinceEpoch())
+                            .arg(settings.ceilingDb, 0, 'f', 1)
+                            .arg(settings.levellingEnabled ? 1 : 0);
+    const QString hash = QString::fromLatin1(
+        QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1)
+            .toHex());
+    QString dir = QStandardPaths::writableLocation(
+        QStandardPaths::CacheLocation);
+    if (dir.isEmpty()) {
+        dir = QDir::tempPath();
+    }
+    dir += QStringLiteral("/lightplay-analysis");
+    QDir().mkpath(dir);
+    return dir + QLatin1Char('/') + hash + QStringLiteral(".bin");
+}
+
+bool MainWindow::loadPreAnalysisCache(
+    const QString& cachePath, analysis::PreAnalysisResult& out) const {
+    QFile file(cachePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    QDataStream in(&file);
+    in.setVersion(QDataStream::Qt_6_0);
+    quint32 magic = 0;
+    quint32 version = 0;
+    in >> magic >> version;
+    if (magic != 0x4C504131u || version != 1) {  // "LPA1"
+        return false;
+    }
+    double duration = 0.0;
+    double dialogue = 0.0;
+    double peak = 0.0;
+    quint32 eventCount = 0;
+    in >> duration >> dialogue >> peak >> eventCount;
+    if (in.status() != QDataStream::Ok || eventCount > 1000000u) {
+        return false;
+    }
+    out = analysis::PreAnalysisResult{};
+    out.durationSeconds = duration;
+    out.map.dialogueLevelDb = dialogue;
+    out.map.programmePeakDb = peak;
+    for (quint32 i = 0; i < eventCount; ++i) {
+        analysis::LoudEvent event;
+        quint8 kind = 0;
+        in >> event.startSeconds >> event.endSeconds >> event.peakDb >>
+            event.loudnessDb >> kind;
+        event.kind = kind == 1 ? analysis::EventKind::Transient
+                               : analysis::EventKind::SustainedLoud;
+        out.map.events.push_back(event);
+    }
+    double hopMs = 10.0;
+    quint32 gainCount = 0;
+    in >> hopMs >> gainCount;
+    if (in.status() != QDataStream::Ok || gainCount > 10000000u) {
+        return false;
+    }
+    out.gainCurve.hopMs = hopMs;
+    out.gainCurve.gainDb.resize(gainCount);
+    for (quint32 i = 0; i < gainCount; ++i) {
+        in >> out.gainCurve.gainDb[i];
+    }
+    quint32 peakCount = 0;
+    in >> peakCount;
+    if (in.status() != QDataStream::Ok || peakCount > 10000000u) {
+        return false;
+    }
+    out.peaks.resize(peakCount);
+    for (quint32 i = 0; i < peakCount; ++i) {
+        auto& bucket = out.peaks[i];
+        in >> bucket.minSample >> bucket.maxSample >> bucket.rms >>
+            bucket.loud;
+    }
+    return in.status() == QDataStream::Ok;
+}
+
+void MainWindow::savePreAnalysisCache(
+    const QString& cachePath, const analysis::PreAnalysisResult& result) const {
+    QFile file(cachePath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return;
+    }
+    QDataStream out(&file);
+    out.setVersion(QDataStream::Qt_6_0);
+    out << quint32(0x4C504131u) << quint32(1) << result.durationSeconds
+        << result.map.dialogueLevelDb << result.map.programmePeakDb
+        << quint32(result.map.events.size());
+    for (const auto& event : result.map.events) {
+        out << event.startSeconds << event.endSeconds << event.peakDb
+            << event.loudnessDb
+            << quint8(event.kind == analysis::EventKind::Transient ? 1 : 0);
+    }
+    out << result.gainCurve.hopMs << quint32(result.gainCurve.gainDb.size());
+    for (float gain : result.gainCurve.gainDb) {
+        out << gain;
+    }
+    out << quint32(result.peaks.size());
+    for (const auto& bucket : result.peaks) {
+        out << bucket.minSample << bucket.maxSample << bucket.rms
+            << bucket.loud;
+    }
+}
+
+void MainWindow::cancelPreAnalysis() {
+    if (scanCancel_ != nullptr) {
+        scanCancel_->store(true);
+        scanCancel_.reset();
+    }
+    if (scanProgress_ != nullptr) {
+        scanProgress_->setVisible(false);
+    }
+}
+
+void MainWindow::applyPreAnalysisResult(analysis::PreAnalysisResult result,
+                                        const QString& forPath) {
+    if (forPath != currentPath_) {
+        return;  // user already moved to another file
+    }
+    preAnalysis_ = std::move(result);
+    hasPreAnalysis_ = true;
+    waveform_->setPeaks(preAnalysis_.peaks, 50.0);
+    waveform_->setDurationSeconds(
+        durationSeconds_ > 0.0 ? durationSeconds_
+                               : preAnalysis_.durationSeconds);
+    lastRidingGainDb_ = 0.0;
+    updateRidingGain(player_.positionSeconds());
+    audioPanel_->setPreAnalysisStatus(
+        tr("Pre-analysis ready: %1 loud section(s) tamed")
+            .arg(static_cast<int>(preAnalysis_.map.events.size())));
+    showStatus(tr("Pre-analysis ready: %1 loud section(s) tamed")
+                   .arg(static_cast<int>(preAnalysis_.map.events.size())));
+    if (scanResumeAfter_) {
+        scanResumeAfter_ = false;
+        player_.play();
+    }
+}
+
+void MainWindow::updateRidingGain(double positionSeconds) {
+    if (!hasPreAnalysis_ || !audioPanel_->preAnalysisEnabled()) {
+        return;
+    }
+    const double gain = preAnalysis_.gainCurve.gainDbAt(positionSeconds);
+    if (std::abs(gain - lastRidingGainDb_) >= 0.05) {
+        lastRidingGainDb_ = gain;
+        player_.setRidingGainDb(gain);  // pure gain: timbre untouched
+    }
+}
+
+void MainWindow::maybeStartPreAnalysis() {
+    if (!audioPanel_->preAnalysisEnabled() || currentPath_.isEmpty() ||
+        isUrl(currentPath_) || hasPreAnalysis_ || scanCancel_ != nullptr) {
+        return;
+    }
+    const QString path = currentPath_;
+    const QString cachePath = preAnalysisCachePath(path);
+    analysis::PreAnalysisResult cached;
+    if (loadPreAnalysisCache(cachePath, cached)) {
+        applyPreAnalysisResult(std::move(cached), path);
+        return;
+    }
+    const double duration = player_.durationSeconds();
+    if (!(duration > 0.0)) {
+        audioPanel_->setPreAnalysisStatus(
+            tr("Pre-analysis needs a local file with known duration"));
+        return;
+    }
+    int audioTrackId = 0;
+    for (const auto& track : player_.tracks()) {
+        if (track.type == QStringLiteral("audio") && track.selected) {
+            audioTrackId = track.id;
+        }
+    }
+    const auto settings = audioPanel_->settings();
+    const double ceilingDb = settings.ceilingEnabled ? settings.ceilingDb
+                                                      : -1.0;
+    const bool levelling = settings.levellingEnabled;
+    // Analyse first, then play comfortably (user spec): pause during the
+    // scan unless the user had already paused.
+    scanResumeAfter_ = !player_.isPaused();
+    if (scanResumeAfter_) {
+        player_.pause();
+    }
+    scanPath_ = path;
+    scanCancel_ = std::make_shared<std::atomic<bool>>(false);
+    const auto cancel = scanCancel_;
+    scanProgress_->setValue(0);
+    scanProgress_->setVisible(true);
+    audioPanel_->setPreAnalysisStatus(tr("Analysing audio... %1%").arg(0));
+
+    auto* thread = QThread::create(
+        [this, path, cachePath, duration, audioTrackId, ceilingDb, levelling,
+         cancel] {
+            analysis::EventMapConfig config;
+            bool analyserReady = false;
+            std::unique_ptr<analysis::StreamingAnalyser> analyser;
+            QString error;
+            const double segmentSeconds = 60.0;
+            const QString wavPath =
+                QDir::tempPath() + QStringLiteral("/lightplay-scan-") +
+                QFileInfo(cachePath).completeBaseName() +
+                QStringLiteral(".wav");
+            for (double start = 0.0; start < duration; start += segmentSeconds) {
+                if (cancel->load()) {
+                    break;
+                }
+                const double length = std::min(segmentSeconds, duration - start);
+                if (!player_.dumpAudioSegmentToWav(path, start, length,
+                                                   audioTrackId, wavPath,
+                                                   cancel.get(), &error)) {
+                    break;
+                }
+                QFile wav(wavPath);
+                std::size_t channels = 0;
+                double sampleRate = 0.0;
+                bool fed = false;
+                if (wav.open(QIODevice::ReadOnly)) {
+                    if (!analyserReady) {
+                        // Dump is normalised to 48 kHz stereo by mpv
+                        // (audio-channels/audio-samplerate in the scan
+                        // handle), whatever the source layout is.
+                        config.channels = 2;
+                        config.sampleRateHz = 48000.0;
+                        analyser =
+                            std::make_unique<analysis::StreamingAnalyser>(config);
+                        analyserReady = true;
+                    }
+                    fed = feedWavSegment(wav, *analyser, channels, sampleRate);
+                    wav.close();
+                }
+                QFile::remove(wavPath);
+                if (!fed) {
+                    error = tr("Audio scan failed for: %1").arg(path);
+                    break;
+                }
+                if (channels != config.channels ||
+                    sampleRate != config.sampleRateHz) {
+                    // Safety net: dump should always be 48 kHz stereo;
+                    // if a future mpv changes that, fail loudly instead
+                    // of analysing with skewed timing/energy.
+                    error = tr("Pre-analysis supports 48 kHz stereo for now "
+                               "(file is %1 Hz, %2 channels)")
+                                .arg(sampleRate)
+                                .arg(static_cast<int>(channels));
+                    break;
+                }
+                const int percent = static_cast<int>(
+                    std::min(100.0, (start + length) / duration * 100.0));
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, percent, path] {
+                        if (scanPath_ == path) {
+                            scanProgress_->setValue(percent);
+                            audioPanel_->setPreAnalysisStatus(
+                                tr("Analysing audio... %1%").arg(percent));
+                        }
+                    },
+                    Qt::QueuedConnection);
+            }
+            const bool cancelled = cancel->load();
+            QMetaObject::invokeMethod(
+                this,
+                [this, path, cachePath, ceilingDb, levelling, cancelled,
+                 error, analyser = std::move(analyser)]() mutable {
+                    if (scanPath_ == path) {
+                        scanCancel_.reset();
+                        scanProgress_->setVisible(false);
+                    }
+                    if (cancelled || path != currentPath_) {
+                        return;
+                    }
+                    if (!error.isEmpty() || analyser == nullptr) {
+                        audioPanel_->setPreAnalysisStatus(error);
+                        showStatus(error);
+                        if (scanResumeAfter_) {
+                            scanResumeAfter_ = false;
+                            player_.play();
+                        }
+                        return;
+                    }
+                    auto result = analyser->finalise(ceilingDb, levelling);
+                    savePreAnalysisCache(cachePath, result);
+                    applyPreAnalysisResult(std::move(result), path);
+                },
+                Qt::QueuedConnection);
+        });
+    scanThread_ = thread;
+    connect(thread, &QThread::finished, this, [this, thread] {
+        if (scanThread_ == thread) {
+            scanThread_ = nullptr;
+        }
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
 }
 
 } // namespace lightplay::ui
