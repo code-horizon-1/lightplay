@@ -17,6 +17,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontDialog>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -308,6 +309,33 @@ void MainWindow::buildUi() {
 }
 
 void MainWindow::buildMenus() {
+    {
+        QSettings settings;
+        subtitleColor_ = settings
+                             .value(QStringLiteral("subtitle/color"),
+                                    QStringLiteral("#FFFFFF"))
+                             .toString();
+        subtitleBorderSize_ =
+            settings.value(QStringLiteral("subtitle/borderSize"), 3.0)
+                .toDouble();
+        subtitlePosition_ =
+            settings.value(QStringLiteral("subtitle/position"), 100).toInt();
+        subtitleBold_ =
+            settings.value(QStringLiteral("subtitle/bold"), false).toBool();
+        subtitleAssOverride_ =
+            settings.value(QStringLiteral("subtitle/assOverride"), false)
+                .toBool();
+        subtitleFont_ =
+            settings.value(QStringLiteral("subtitle/font")).toString();
+        subtitleScale_ =
+            settings.value(QStringLiteral("subtitle/scale"), 1.0).toDouble();
+        flipHorizontal_ =
+            settings.value(QStringLiteral("video/flipHorizontal"), false)
+                .toBool();
+        flipVertical_ =
+            settings.value(QStringLiteral("video/flipVertical"), false)
+                .toBool();
+    }
     QMenu* fileMenu = menuBar()->addMenu(tr("&File"));
     QAction* openAction = fileMenu->addAction(tr("&Open file(s)..."));
     openAction->setShortcut(QKeySequence::Open);
@@ -331,8 +359,11 @@ void MainWindow::buildMenus() {
         bool ok = false;
         const QString url = QInputDialog::getText(
             this, tr("Open URL"), tr("Stream or page URL:"), QLineEdit::Normal,
-            QString(), &ok);
+            QSettings().value(QStringLiteral("player/lastUrl")).toString(),
+            &ok);
         if (ok && !url.trimmed().isEmpty()) {
+            QSettings().setValue(QStringLiteral("player/lastUrl"),
+                                 url.trimmed());
             openFile(url.trimmed());
         }
     });
@@ -517,7 +548,115 @@ void MainWindow::buildMenus() {
     QAction* subSmaller = subtitleMenu->addAction(tr("Subtitle size -"));
     connect(subSmaller, &QAction::triggered, this, [this] {
         subtitleScale_ = std::max(0.1, subtitleScale_ - 0.1);
+        QSettings().setValue(QStringLiteral("subtitle/scale"),
+                             subtitleScale_);
         player_.setSubtitleScale(subtitleScale_);
+    });
+    subtitleMenu->addSeparator();
+    QMenu* subStyleMenu = subtitleMenu->addMenu(tr("Subtitle style"));
+    QMenu* subColourMenu = subStyleMenu->addMenu(tr("Text colour"));
+    auto* subColourGroup = new QActionGroup(this);
+    subColourGroup->setExclusive(true);
+    const QVector<QPair<QString, QString>> subColours = {
+        {tr("White"), QStringLiteral("#FFFFFF")},
+        {tr("Yellow"), QStringLiteral("#FFFF00")},
+        {tr("Cyan"), QStringLiteral("#00FFFF")},
+        {tr("Green"), QStringLiteral("#00FF00")},
+        {tr("Orange"), QStringLiteral("#FFA500")}};
+    for (const auto& colour : subColours) {
+        QAction* action = subColourMenu->addAction(colour.first);
+        action->setCheckable(true);
+        action->setChecked(colour.second == subtitleColor_);
+        subColourGroup->addAction(action);
+        const QString hex = colour.second;
+        connect(action, &QAction::triggered, this, [this, hex] {
+            subtitleColor_ = hex;
+            QSettings().setValue(QStringLiteral("subtitle/color"), hex);
+            applySubtitleStyle();
+        });
+    }
+    QAction* subOutlinePlus =
+        subStyleMenu->addAction(tr("Outline thicker"));
+    connect(subOutlinePlus, &QAction::triggered, this, [this] {
+        subtitleBorderSize_ = std::min(10.0, subtitleBorderSize_ + 0.5);
+        QSettings().setValue(QStringLiteral("subtitle/borderSize"),
+                             subtitleBorderSize_);
+        applySubtitleStyle();
+        showStatus(tr("Subtitle outline: %1").arg(subtitleBorderSize_));
+    });
+    QAction* subOutlineMinus =
+        subStyleMenu->addAction(tr("Outline thinner"));
+    connect(subOutlineMinus, &QAction::triggered, this, [this] {
+        subtitleBorderSize_ = std::max(0.0, subtitleBorderSize_ - 0.5);
+        QSettings().setValue(QStringLiteral("subtitle/borderSize"),
+                             subtitleBorderSize_);
+        applySubtitleStyle();
+        showStatus(tr("Subtitle outline: %1").arg(subtitleBorderSize_));
+    });
+    QAction* subPosUp = subStyleMenu->addAction(tr("Move subtitles up"));
+    connect(subPosUp, &QAction::triggered, this, [this] {
+        subtitlePosition_ = std::max(0, subtitlePosition_ - 2);
+        QSettings().setValue(QStringLiteral("subtitle/position"),
+                             subtitlePosition_);
+        applySubtitleStyle();
+    });
+    QAction* subPosDown =
+        subStyleMenu->addAction(tr("Move subtitles down"));
+    connect(subPosDown, &QAction::triggered, this, [this] {
+        subtitlePosition_ = std::min(150, subtitlePosition_ + 2);
+        QSettings().setValue(QStringLiteral("subtitle/position"),
+                             subtitlePosition_);
+        applySubtitleStyle();
+    });
+    QAction* subBoldAction = subStyleMenu->addAction(tr("Bold text"));
+    subBoldAction->setCheckable(true);
+    subBoldAction->setChecked(subtitleBold_);
+    connect(subBoldAction, &QAction::toggled, this, [this](bool on) {
+        subtitleBold_ = on;
+        QSettings().setValue(QStringLiteral("subtitle/bold"), on);
+        applySubtitleStyle();
+    });
+    QAction* subFontAction = subStyleMenu->addAction(tr("Font..."));
+    connect(subFontAction, &QAction::triggered, this, [this] {
+        bool ok = false;
+        const QFont font = QFontDialog::getFont(&ok, QFont(), this,
+                                                tr("Subtitle font"));
+        if (ok) {
+            subtitleFont_ = font.family();
+            QSettings().setValue(QStringLiteral("subtitle/font"),
+                                 subtitleFont_);
+            applySubtitleStyle();
+            showStatus(tr("Subtitle font: %1").arg(subtitleFont_));
+        }
+    });
+    QAction* subAssAction =
+        subStyleMenu->addAction(tr("Apply style to ASS subtitles"));
+    subAssAction->setCheckable(true);
+    subAssAction->setChecked(subtitleAssOverride_);
+    connect(subAssAction, &QAction::toggled, this, [this](bool on) {
+        subtitleAssOverride_ = on;
+        QSettings().setValue(QStringLiteral("subtitle/assOverride"), on);
+        applySubtitleStyle();
+    });
+    QAction* subStyleReset = subStyleMenu->addAction(tr("Reset style"));
+    connect(subStyleReset, &QAction::triggered, this, [this] {
+        subtitleColor_ = QStringLiteral("#FFFFFF");
+        subtitleBorderSize_ = 3.0;
+        subtitlePosition_ = 100;
+        subtitleBold_ = false;
+        subtitleAssOverride_ = false;
+        subtitleFont_.clear();
+        subtitleScale_ = 1.0;
+        QSettings settings;
+        settings.remove(QStringLiteral("subtitle/color"));
+        settings.remove(QStringLiteral("subtitle/borderSize"));
+        settings.remove(QStringLiteral("subtitle/position"));
+        settings.remove(QStringLiteral("subtitle/bold"));
+        settings.remove(QStringLiteral("subtitle/assOverride"));
+        settings.remove(QStringLiteral("subtitle/font"));
+        settings.remove(QStringLiteral("subtitle/scale"));
+        applySubtitleStyle();
+        showStatus(tr("Subtitle style reset"));
     });
 
     QMenu* videoMenu = menuBar()->addMenu(tr("&Video"));
@@ -549,6 +688,25 @@ void MainWindow::buildMenus() {
     deinterlaceAction_->setShortcut(Qt::Key_D);
     connect(deinterlaceAction_, &QAction::toggled, this,
             [this](bool on) { player_.setDeinterlace(on); });
+    QAction* flipHAction = videoMenu->addAction(tr("Flip horizontal (mirror)"));
+    flipHAction->setCheckable(true);
+    flipHAction->setChecked(flipHorizontal_);
+    connect(flipHAction, &QAction::toggled, this, [this](bool on) {
+        flipHorizontal_ = on;
+        QSettings().setValue(QStringLiteral("video/flipHorizontal"), on);
+        applyVideoFlip();
+        if (on) {
+            showStatus(tr("Mirror on (uses extra CPU while active)"));
+        }
+    });
+    QAction* flipVAction = videoMenu->addAction(tr("Flip vertical"));
+    flipVAction->setCheckable(true);
+    flipVAction->setChecked(flipVertical_);
+    connect(flipVAction, &QAction::toggled, this, [this](bool on) {
+        flipVertical_ = on;
+        QSettings().setValue(QStringLiteral("video/flipVertical"), on);
+        applyVideoFlip();
+    });
     videoMenu->addSeparator();
     const QStringList adjustments = {QStringLiteral("brightness"),
                                      QStringLiteral("contrast"),
@@ -603,6 +761,34 @@ void MainWindow::buildMenus() {
         setWindowFlag(Qt::WindowStaysOnTopHint, on);
         show();
     });
+    QAction* statsAction = viewMenu->addAction(tr("Playback statistics"));
+    statsAction->setShortcut(Qt::Key_I);
+    connect(statsAction, &QAction::triggered, this, [this] {
+        ensurePlayerInitialised();
+        player_.toggleStatsOverlay();
+    });
+    QMenu* opacityMenu = viewMenu->addMenu(tr("Window opacity"));
+    auto* opacityGroup = new QActionGroup(this);
+    opacityGroup->setExclusive(true);
+    const double savedOpacity =
+        QSettings().value(QStringLiteral("view/opacity"), 1.0).toDouble();
+    for (const int percent : {100, 90, 80, 70}) {
+        QAction* action =
+            opacityMenu->addAction(tr("%1%").arg(percent));
+        action->setCheckable(true);
+        action->setChecked(
+            percent == static_cast<int>(savedOpacity * 100.0 + 0.5));
+        opacityGroup->addAction(action);
+        connect(action, &QAction::triggered, this, [this, percent] {
+            const double opacity = percent / 100.0;
+            setWindowOpacity(opacity);
+            QSettings().setValue(QStringLiteral("view/opacity"), opacity);
+        });
+    }
+    borderlessAction_ = viewMenu->addAction(tr("Borderless window"));
+    borderlessAction_->setCheckable(true);
+    connect(borderlessAction_, &QAction::toggled, this,
+            [this](bool on) { setBorderless(on); });
     viewMenu->addSeparator();
     viewMenu->addAction(playlistDock_->toggleViewAction());
     QAction* audioPanelAction = viewMenu->addAction(tr("Audio settings panel"));
@@ -645,6 +831,8 @@ void MainWindow::ensurePlayerInitialised() {
     player_.setSpeed(
         settings.value(QStringLiteral("player/speed"), 1.0).toDouble());
     player_.setSubtitleVisible(false);  // subtitles off by default
+    applySubtitleStyle();
+    applyVideoFlip();
 }
 
 void MainWindow::openFile(const QString& pathOrUrl) {
@@ -907,6 +1095,12 @@ void MainWindow::loadSettings() {
         settings.value(QStringLiteral("player/volume"), 100).toInt());
     recentFiles_ =
         settings.value(QStringLiteral("recent/files")).toStringList();
+    setWindowOpacity(
+        settings.value(QStringLiteral("view/opacity"), 1.0).toDouble());
+    if (settings.value(QStringLiteral("view/borderless"), false).toBool() &&
+        borderlessAction_ != nullptr) {
+        borderlessAction_->setChecked(true);  // triggers setBorderless
+    }
     playlist_ = settings.value(QStringLiteral("playlist/last")).toStringList();
     currentIndex_ = -1;
     refreshPlaylistWidget();
@@ -1078,6 +1272,29 @@ void MainWindow::toggleMiniMode() {
     if (miniModeAction_ != nullptr) {
         miniModeAction_->setChecked(miniMode_);
     }
+}
+
+void MainWindow::applySubtitleStyle() {
+    player_.setSubtitleColor(subtitleColor_);
+    player_.setSubtitleBorderColor(QStringLiteral("#000000"));
+    player_.setSubtitleBorderSize(subtitleBorderSize_);
+    player_.setSubtitleShadowOffset(1.0);
+    player_.setSubtitleBold(subtitleBold_);
+    player_.setSubtitleFont(subtitleFont_);
+    player_.setSubtitlePosition(subtitlePosition_);
+    player_.setSubtitleScale(subtitleScale_);
+    player_.setSubtitleAssOverride(subtitleAssOverride_);
+}
+
+void MainWindow::applyVideoFlip() {
+    player_.setVideoFlip(flipHorizontal_, flipVertical_);
+}
+
+void MainWindow::setBorderless(bool on) {
+    borderless_ = on;
+    QSettings().setValue(QStringLiteral("view/borderless"), on);
+    setWindowFlag(Qt::FramelessWindowHint, on);
+    show();  // flag changes need a re-show to take effect
 }
 
 void MainWindow::takeScreenshot() {
