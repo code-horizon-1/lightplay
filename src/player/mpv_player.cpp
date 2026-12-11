@@ -1,0 +1,303 @@
+#include "player/mpv_player.hpp"
+
+#include <QLibrary>
+#include <QStringList>
+#include <algorithm>
+#include <cmath>
+
+// Minimal libmpv client-API declarations (function signatures only; the
+// mpv client API is ISC-licensed and this is our own declaration of the
+// stable C ABI, resolved at runtime from the dynamically loaded DLL).
+struct mpv_handle;
+struct MpvEvent {
+    int eventId;
+    int error;
+    unsigned long long replyUserdata;
+    void* data;
+};
+
+namespace {
+using MpvCreateFn = mpv_handle* (*)();
+using MpvInitializeFn = int (*)(mpv_handle*);
+using MpvTerminateDestroyFn = void (*)(mpv_handle*);
+using MpvSetOptionStringFn = int (*)(mpv_handle*, const char*, const char*);
+using MpvSetPropertyStringFn = int (*)(mpv_handle*, const char*, const char*);
+using MpvGetPropertyFn = int (*)(mpv_handle*, const char*, int, void*);
+using MpvCommandFn = int (*)(mpv_handle*, const char**);
+using MpvWaitEventFn = MpvEvent* (*)(mpv_handle*, double);
+using MpvErrorStringFn = const char* (*)(int);
+
+constexpr int kMpvFormatDouble = 5;
+constexpr int kMpvFormatFlag = 3;
+constexpr int kMpvEventEndFile = 7;
+constexpr int kMpvEventFileLoaded = 8;
+
+MpvCreateFn fnCreate = nullptr;
+MpvInitializeFn fnInitialize = nullptr;
+MpvTerminateDestroyFn fnTerminateDestroy = nullptr;
+MpvSetOptionStringFn fnSetOptionString = nullptr;
+MpvSetPropertyStringFn fnSetPropertyString = nullptr;
+MpvGetPropertyFn fnGetProperty = nullptr;
+MpvCommandFn fnCommand = nullptr;
+MpvWaitEventFn fnWaitEvent = nullptr;
+MpvErrorStringFn fnErrorString = nullptr;
+
+template <typename Fn>
+bool resolve(QLibrary& library, const char* name, Fn& out) {
+    out = reinterpret_cast<Fn>(library.resolve(name));
+    return out != nullptr;
+}
+} // namespace
+
+namespace lightplay::player {
+
+MpvPlayer::MpvPlayer(QObject* parent) : QObject(parent) {
+    pollTimer_.setInterval(100);
+    connect(&pollTimer_, &QTimer::timeout, this, &MpvPlayer::pollEvents);
+}
+
+MpvPlayer::~MpvPlayer() {
+    pollTimer_.stop();
+    if (handle_ != nullptr && fnTerminateDestroy != nullptr) {
+        fnTerminateDestroy(handle_);
+        handle_ = nullptr;
+    }
+    delete library_;
+}
+
+bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
+    if (handle_ != nullptr) {
+        return true;
+    }
+#ifdef LIGHTPLAY_WITH_LIBMPV
+    library_ = new QLibrary(this);
+#ifdef Q_OS_WIN
+    library_->setFileName(QStringLiteral("libmpv-2"));
+#else
+    library_->setFileName(QStringLiteral("mpv"));
+#endif
+    if (!library_->load()) {
+        if (errorOut != nullptr) {
+            *errorOut = tr("libmpv could not be loaded: %1").arg(library_->errorString());
+        }
+        return false;
+    }
+    const bool resolved = resolve(*library_, "mpv_create", fnCreate) &&
+                          resolve(*library_, "mpv_initialize", fnInitialize) &&
+                          resolve(*library_, "mpv_terminate_destroy", fnTerminateDestroy) &&
+                          resolve(*library_, "mpv_set_option_string", fnSetOptionString) &&
+                          resolve(*library_, "mpv_set_property_string", fnSetPropertyString) &&
+                          resolve(*library_, "mpv_get_property", fnGetProperty) &&
+                          resolve(*library_, "mpv_command", fnCommand) &&
+                          resolve(*library_, "mpv_wait_event", fnWaitEvent) &&
+                          resolve(*library_, "mpv_error_string", fnErrorString);
+    if (!resolved) {
+        if (errorOut != nullptr) {
+            *errorOut = tr("libmpv is missing required client API symbols.");
+        }
+        return false;
+    }
+
+    handle_ = fnCreate();
+    if (handle_ == nullptr) {
+        if (errorOut != nullptr) {
+            *errorOut = tr("mpv_create failed.");
+        }
+        return false;
+    }
+
+    // Hardware decode first (Skylake: H.264/HEVC-8 via D3D11VA), fast
+    // profile, no on-screen controller (we draw our own chrome), no
+    // default key bindings (the app owns the keyboard).
+    setOption("wid", QString::number(wid).toUtf8().constData());
+    setOption("hwdec", "d3d11va");
+    setOption("vo", "gpu-next");
+    setOption("profile", "fast");
+    setOption("osc", "no");
+    setOption("input-default-bindings", "no");
+    setOption("input-vo-keyboard", "no");
+    setOption("keep-open", "yes");
+    setOption("sub-auto", "no");  // subtitles optional/off by default
+    setOption("ytdl", "yes");     // web streams via yt-dlp when present
+
+    if (fnInitialize(handle_) < 0) {
+        if (errorOut != nullptr) {
+            *errorOut = tr("mpv_initialize failed.");
+        }
+        fnTerminateDestroy(handle_);
+        handle_ = nullptr;
+        return false;
+    }
+    applyAudioSettings(audioSettings_);
+    pollTimer_.start();
+    return true;
+#else
+    Q_UNUSED(wid);
+    if (errorOut != nullptr) {
+        *errorOut = tr("This build was compiled without libmpv support.");
+    }
+    return false;
+#endif
+}
+
+bool MpvPlayer::setOption(const char* name, const char* value) {
+    return handle_ != nullptr && fnSetOptionString(handle_, name, value) >= 0;
+}
+
+bool MpvPlayer::setPropertyString(const char* name, const QString& value) {
+    return handle_ != nullptr &&
+           fnSetPropertyString(handle_, name, value.toUtf8().constData()) >= 0;
+}
+
+bool MpvPlayer::setPropertyDouble(const char* name, double value) {
+    return setPropertyString(name, QString::number(value, 'f', 4));
+}
+
+bool MpvPlayer::command(const char* args[]) {
+    return handle_ != nullptr && fnCommand(handle_, args) >= 0;
+}
+
+bool MpvPlayer::openFile(const QString& pathOrUrl) {
+    if (handle_ == nullptr) {
+        emit errorOccurred(tr("Player is not initialised."));
+        return false;
+    }
+    const QByteArray utf8 = pathOrUrl.toUtf8();
+    const char* args[] = {"loadfile", utf8.constData(), nullptr};
+    const bool ok = command(args);
+    if (!ok) {
+        emit errorOccurred(tr("Could not open: %1").arg(pathOrUrl));
+    }
+    return ok;
+}
+
+void MpvPlayer::play() { setPropertyString("pause", QStringLiteral("no")); }
+void MpvPlayer::pause() { setPropertyString("pause", QStringLiteral("yes")); }
+void MpvPlayer::togglePause() {
+    const char* args[] = {"cycle", "pause", nullptr};
+    command(args);
+}
+void MpvPlayer::stop() {
+    const char* args[] = {"stop", nullptr};
+    command(args);
+}
+
+void MpvPlayer::seekSeconds(double seconds, bool relative) {
+    const QByteArray value = QByteArray::number(seconds, 'f', 3);
+    const char* args[] = {"seek", value.constData(),
+                          relative ? "relative" : "absolute", nullptr};
+    command(args);
+}
+
+void MpvPlayer::setVolumePercent(double percent) {
+    setPropertyDouble("volume", std::clamp(percent, 0.0, 130.0));
+}
+
+void MpvPlayer::setSpeed(double factor) {
+    setPropertyDouble("speed", std::clamp(factor, 0.1, 4.0));
+}
+
+void MpvPlayer::applyAudioSettings(const AudioSettings& settings) {
+    audioSettings_ = settings;
+    if (handle_ == nullptr) {
+        return;
+    }
+    // Build the lavfi chain. Order matters: EQ -> dialogue -> riding
+    // volume (labelled, updated live) -> ceiling limiter LAST.
+    QStringList filters;
+    if (settings.eqEnabled) {
+        static constexpr int kBandFreqs[10] = {31, 63, 125, 250, 500,
+                                               1000, 2000, 4000, 8000, 16000};
+        for (int i = 0; i < 10; ++i) {
+            if (std::abs(settings.eqGainDb[i]) > 0.01) {
+                filters << QStringLiteral("equalizer=f=%1:width_type=o:width=1:g=%2")
+                               .arg(kBandFreqs[i])
+                               .arg(settings.eqGainDb[i], 0, 'f', 1);
+            }
+        }
+    }
+    if (std::abs(settings.dialogueBoostDb) > 0.01) {
+        // Presence lift approximates dialogue emphasis for stereo; the
+        // multichannel centre-boost matrix lives in lightplay_core and is
+        // applied by the pre-analysis pipeline for 5.1/7.1 sources.
+        filters << QStringLiteral("equalizer=f=2500:width_type=o:width=1.5:g=%1")
+                       .arg(settings.dialogueBoostDb, 0, 'f', 1);
+    }
+    filters << QStringLiteral("@ride:volume=volume=0dB");
+    if (settings.ceilingEnabled) {
+        // level=false is essential: alimiter's auto-makeup would otherwise
+        // void the ceiling. latency=1 enables its look-ahead.
+        const double limitLinear = std::pow(10.0, settings.ceilingDb / 20.0);
+        filters << QStringLiteral("alimiter=limit=%1:level=false:latency=1")
+                       .arg(limitLinear, 0, 'f', 6);
+    }
+    const QString chain = QStringLiteral("lavfi=[%1]").arg(filters.join(QLatin1Char(',')));
+    setPropertyString("af", chain);
+}
+
+void MpvPlayer::setRidingGainDb(double gainDb) {
+    if (handle_ == nullptr) {
+        return;
+    }
+    // af-command targets the labelled volume filter without rebuilding
+    // the chain (supported since mpv 2023-10-05, fix for #11180).
+    const QByteArray value =
+        QByteArray("volume=") + QByteArray::number(gainDb, 'f', 2) + "dB";
+    const char* args[] = {"af-command", "ride", "volume", value.constData(), nullptr};
+    command(args);
+}
+
+double MpvPlayer::positionSeconds() const {
+    if (handle_ == nullptr) {
+        return 0.0;
+    }
+    double value = 0.0;
+    return fnGetProperty(handle_, "time-pos", kMpvFormatDouble, &value) >= 0 ? value
+                                                                             : 0.0;
+}
+
+double MpvPlayer::durationSeconds() const {
+    if (handle_ == nullptr) {
+        return 0.0;
+    }
+    double value = 0.0;
+    return fnGetProperty(handle_, "duration", kMpvFormatDouble, &value) >= 0 ? value
+                                                                             : 0.0;
+}
+
+bool MpvPlayer::isPaused() const {
+    if (handle_ == nullptr) {
+        return true;
+    }
+    int flag = 1;
+    return fnGetProperty(handle_, "pause", kMpvFormatFlag, &flag) >= 0 && flag != 0;
+}
+
+void MpvPlayer::pollEvents() {
+    if (handle_ == nullptr) {
+        return;
+    }
+    while (MpvEvent* event = fnWaitEvent(handle_, 0.0)) {
+        if (event->eventId == 0) {
+            break;
+        }
+        if (event->eventId == kMpvEventEndFile) {
+            emit playbackFinished();
+        }
+        if (event->eventId == kMpvEventFileLoaded) {
+            applyAudioSettings(audioSettings_);
+        }
+    }
+    const double position = positionSeconds();
+    if (std::abs(position - lastPosition_) > 0.05) {
+        lastPosition_ = position;
+        emit positionChanged(position);
+    }
+    const double duration = durationSeconds();
+    if (std::abs(duration - lastDuration_) > 0.05) {
+        lastDuration_ = duration;
+        emit durationChanged(duration);
+    }
+}
+
+} // namespace lightplay::player
