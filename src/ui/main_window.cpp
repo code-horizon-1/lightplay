@@ -4,6 +4,8 @@
 #include "ui/theme.hpp"
 #include "ui/waveform_widget.hpp"
 
+#include "lightplay/archive/zip_listing.hpp"
+
 #include <QAction>
 #include <QActionGroup>
 #include <QCloseEvent>
@@ -40,6 +42,8 @@
 #include <QTextStream>
 #include <QThread>
 #include <QTimer>
+#include <QUuid>
+#include <QApplication>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -49,6 +53,7 @@
 #include <vector>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 
 namespace lightplay::ui {
@@ -77,7 +82,23 @@ bool isUrl(const QString& pathOrUrl) {
     return pathOrUrl.startsWith(QStringLiteral("http://")) ||
            pathOrUrl.startsWith(QStringLiteral("https://")) ||
            pathOrUrl.startsWith(QStringLiteral("rtmp://")) ||
-           pathOrUrl.startsWith(QStringLiteral("rtsp://"));
+           pathOrUrl.startsWith(QStringLiteral("rtsp://")) ||
+           pathOrUrl.startsWith(QStringLiteral("archive://"));
+}
+
+bool isZipFile(const QString& path) {
+    return QFileInfo(path).suffix().compare(QStringLiteral("zip"),
+                                            Qt::CaseInsensitive) == 0;
+}
+
+// mpv archive://<archive>|<entry>: the archive path must be URL-escaped
+// for %, | and ~ (mpv manual / demux_libarchive mp_url_escape).
+QString archiveEntryUrl(const QString& archivePath, const QString& entry) {
+    QString escaped = QFileInfo(archivePath).absoluteFilePath();
+    escaped.replace(QLatin1Char('%'), QStringLiteral("%25"));
+    escaped.replace(QLatin1Char('|'), QStringLiteral("%7C"));
+    escaped.replace(QLatin1Char('~'), QStringLiteral("%7E"));
+    return QStringLiteral("archive://") + escaped + QLatin1Char('|') + entry;
 }
 
 
@@ -270,7 +291,7 @@ MainWindow::~MainWindow() {
     // Join the scan worker before members die: it captures `this` and
     // uses player_'s libmpv symbols. Cancellation is polled every
     // 250 ms in the dump loop, so this wait is short.
-    cancelPreAnalysis();
+    cancelPreAnalysis(false);
     if (scanThread_ != nullptr && scanThread_->isRunning()) {
         scanThread_->wait();
     }
@@ -434,7 +455,7 @@ void MainWindow::buildUi() {
         const QStringList paths = QFileDialog::getOpenFileNames(
             this, tr("Add media files"), QString(),
             tr("Media files (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac "
-               "*.wav *.m3u *.m3u8 *.pls);;All files (*)"));
+               "*.wav *.m3u *.m3u8 *.pls *.zip *.rar *.7z);;All files (*)"));
         addToPlaylist(paths, false);
     });
     connect(addFolderButton, &QPushButton::clicked, this, [this] {
@@ -1054,6 +1075,26 @@ void MainWindow::buildMenus() {
         });
     }
 
+    QMenu* themeMenu = viewMenu->addMenu(tr("Theme"));
+    auto* themeGroup = new QActionGroup(this);
+    themeGroup->setExclusive(true);
+    const bool savedLight = lightTheme();
+    for (const auto& item : {QPair<QString, QString>{QStringLiteral("dark"), tr("Dark")},
+                             QPair<QString, QString>{QStringLiteral("light"), tr("Light")}}) {
+        QAction* action = themeMenu->addAction(item.second);
+        action->setCheckable(true);
+        action->setChecked((item.first == QStringLiteral("light")) == savedLight);
+        themeGroup->addAction(action);
+        const QString code = item.first;
+        connect(action, &QAction::triggered, this, [this, code] {
+            const bool light = code == QStringLiteral("light");
+            setLightTheme(light);
+            QApplication::setPalette(makePalette(theme()));
+            waveform_->update();
+            QSettings().setValue(QStringLiteral("ui/theme"), code);
+        });
+    }
+
     rebuildTrackMenus();
     rebuildRecentMenu();
 }
@@ -1089,6 +1130,11 @@ void MainWindow::ensurePlayerInitialised() {
 }
 
 void MainWindow::openFile(const QString& pathOrUrl) {
+    if (isZipFile(pathOrUrl)) {
+        playlist_.clear();
+        expandZipToPlaylist(pathOrUrl, true);
+        return;
+    }
     if (isPlaylistFile(pathOrUrl)) {
         loadPlaylistFile(pathOrUrl);
         return;
@@ -1132,7 +1178,7 @@ void MainWindow::openFiles(const QStringList& paths) {
             return;
         }
         openFile(paths.first());
-        if (isMediaFile(paths.first())) {
+        if (isMediaFile(paths.first()) && !isZipFile(paths.first())) {
             playlist_ = paths;
             currentIndex_ = 0;
             refreshPlaylistWidget();
@@ -1142,11 +1188,51 @@ void MainWindow::openFiles(const QStringList& paths) {
     addToPlaylist(paths, true);
 }
 
+bool MainWindow::expandZipToPlaylist(const QString& path, bool playFirst) {
+    // Archive-as-playlist (QQ Player shipped UNRAR): list the ZIP
+    // central directory in core (bounded RAM, nothing extracted) and
+    // play entries via libmpv archive:// (libarchive inside mpv).
+    // RAR/7z archives open directly in mpv, which expands them itself.
+    std::vector<archive::ZipEntry> entries;
+    if (!archive::listZipEntries(std::filesystem::path(path.toStdWString()),
+                                 entries)) {
+        showStatus(tr("No playable media found in archive: %1").arg(path));
+        return false;
+    }
+    QStringList urls;
+    bool skippedEncrypted = false;
+    for (const auto& entry : entries) {
+        if (entry.isDirectory) continue;
+        const QString name = QString::fromUtf8(entry.name);
+        if (!isMediaFile(name)) continue;
+        if (entry.encrypted) { skippedEncrypted = true; continue; }
+        urls.append(archiveEntryUrl(path, name));
+    }
+    if (urls.isEmpty()) {
+        showStatus(tr("No playable media found in archive: %1").arg(path));
+        return false;
+    }
+    const int firstNewIndex = static_cast<int>(playlist_.size());
+    playlist_.append(urls);
+    refreshPlaylistWidget();
+    showStatus(tr("Archive: %1 media file(s) added").arg(urls.size()));
+    if (skippedEncrypted) {
+        showStatus(tr("Encrypted archive entries are skipped"));
+    }
+    if (playFirst) {
+        playPlaylistIndex(firstNewIndex);
+    }
+    saveSettings();
+    return true;
+}
+
 void MainWindow::addToPlaylist(const QStringList& paths, bool playFirst) {
     const int firstNewIndex = static_cast<int>(playlist_.size());
     for (const QString& path : paths) {
         if (isPlaylistFile(path)) {
             loadPlaylistFile(path);
+        } else if (isZipFile(path)) {
+            expandZipToPlaylist(path, false);
         } else if (QFileInfo(path).isDir()) {
             addFolderToPlaylist(path, false);
         } else {
@@ -1599,7 +1685,7 @@ void MainWindow::showEvent(QShowEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-    cancelPreAnalysis();
+    cancelPreAnalysis(false);
     saveResumePosition();
     saveSettings();
     QMainWindow::closeEvent(event);
@@ -1699,13 +1785,19 @@ void MainWindow::updateTimeLabel() {
 // far under the 64 MB gate. Results cache on disk keyed by
 // path+size+mtime+ceiling+levelling, so replay is instant.
 
-QString MainWindow::preAnalysisCachePath(const QString& path) const {
+QString MainWindow::preAnalysisCachePath(const QString& path,
+                                         int audioTrackId) const {
     const QFileInfo info(path);
     const auto settings = audioPanel_->settings();
-    const QString key = QStringLiteral("%1|%2|%3|%4|%5")
+    // Key must cover everything the curve depends on: file identity,
+    // chosen audio track (multi-track files!), ceiling on/off + level,
+    // levelling. (Audit fix: track/ceilingEnabled were missing.)
+    const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7")
                             .arg(info.absoluteFilePath())
                             .arg(info.size())
                             .arg(info.lastModified().toMSecsSinceEpoch())
+                            .arg(audioTrackId)
+                            .arg(settings.ceilingEnabled ? 1 : 0)
                             .arg(settings.ceilingDb, 0, 'f', 1)
                             .arg(settings.levellingEnabled ? 1 : 0);
     const QString hash = QString::fromLatin1(
@@ -1732,7 +1824,7 @@ bool MainWindow::loadPreAnalysisCache(
     quint32 magic = 0;
     quint32 version = 0;
     in >> magic >> version;
-    if (magic != 0x4C504131u || version != 1) {  // "LPA1"
+    if (magic != 0x4C504131u || version != 2) {  // "LPA1" v2 (audit key)
         return false;
     }
     double duration = 0.0;
@@ -1740,8 +1832,11 @@ bool MainWindow::loadPreAnalysisCache(
     double peak = 0.0;
     quint32 eventCount = 0;
     in >> duration >> dialogue >> peak >> eventCount;
-    if (in.status() != QDataStream::Ok || eventCount > 1000000u) {
-        return false;
+    if (in.status() != QDataStream::Ok || eventCount > 1000000u ||
+        !std::isfinite(duration) || duration <= 0.0 ||
+        duration > 7.0 * 86400.0 || !std::isfinite(dialogue) ||
+        !std::isfinite(peak)) {
+        return false;  // corrupt/hostile cache must never drive gain
     }
     out = analysis::PreAnalysisResult{};
     out.durationSeconds = duration;
@@ -1754,18 +1849,31 @@ bool MainWindow::loadPreAnalysisCache(
             event.loudnessDb >> kind;
         event.kind = kind == 1 ? analysis::EventKind::Transient
                                : analysis::EventKind::SustainedLoud;
+        if (!std::isfinite(event.startSeconds) ||
+            !std::isfinite(event.endSeconds) ||
+            event.endSeconds < event.startSeconds ||
+            !std::isfinite(event.peakDb) ||
+            !std::isfinite(event.loudnessDb)) {
+            return false;
+        }
         out.map.events.push_back(event);
     }
     double hopMs = 10.0;
     quint32 gainCount = 0;
     in >> hopMs >> gainCount;
-    if (in.status() != QDataStream::Ok || gainCount > 10000000u) {
+    if (in.status() != QDataStream::Ok || gainCount > 10000000u ||
+        !std::isfinite(hopMs) || hopMs < 1.0 || hopMs > 1000.0) {
         return false;
     }
     out.gainCurve.hopMs = hopMs;
     out.gainCurve.gainDb.resize(gainCount);
     for (quint32 i = 0; i < gainCount; ++i) {
         in >> out.gainCurve.gainDb[i];
+        if (!std::isfinite(out.gainCurve.gainDb[i]) ||
+            out.gainCurve.gainDb[i] > 24.0f ||
+            out.gainCurve.gainDb[i] < -60.0f) {
+            return false;
+        }
     }
     quint32 peakCount = 0;
     in >> peakCount;
@@ -1777,6 +1885,10 @@ bool MainWindow::loadPreAnalysisCache(
         auto& bucket = out.peaks[i];
         in >> bucket.minSample >> bucket.maxSample >> bucket.rms >>
             bucket.loud;
+        if (!std::isfinite(bucket.minSample) ||
+            !std::isfinite(bucket.maxSample) || !std::isfinite(bucket.rms)) {
+            return false;
+        }
     }
     return in.status() == QDataStream::Ok;
 }
@@ -1789,7 +1901,7 @@ void MainWindow::savePreAnalysisCache(
     }
     QDataStream out(&file);
     out.setVersion(QDataStream::Qt_6_0);
-    out << quint32(0x4C504131u) << quint32(1) << result.durationSeconds
+    out << quint32(0x4C504131u) << quint32(2) << result.durationSeconds
         << result.map.dialogueLevelDb << result.map.programmePeakDb
         << quint32(result.map.events.size());
     for (const auto& event : result.map.events) {
@@ -1808,13 +1920,22 @@ void MainWindow::savePreAnalysisCache(
     }
 }
 
-void MainWindow::cancelPreAnalysis() {
+void MainWindow::cancelPreAnalysis(bool resumePlayback) {
     if (scanCancel_ != nullptr) {
         scanCancel_->store(true);
         scanCancel_.reset();
     }
     if (scanProgress_ != nullptr) {
         scanProgress_->setVisible(false);
+    }
+    // We paused playback for the scan; cancelling (toggle off, file
+    // change) must not leave the user stuck paused. Close/destructor
+    // pass resumePlayback=false.
+    if (scanResumeAfter_) {
+        scanResumeAfter_ = false;
+        if (resumePlayback) {
+            player_.play();
+        }
     }
 }
 
@@ -1855,11 +1976,30 @@ void MainWindow::updateRidingGain(double positionSeconds) {
 
 void MainWindow::maybeStartPreAnalysis() {
     if (!audioPanel_->preAnalysisEnabled() || currentPath_.isEmpty() ||
-        isUrl(currentPath_) || hasPreAnalysis_ || scanCancel_ != nullptr) {
+        isUrl(currentPath_) || !isMediaFile(currentPath_) ||
+        hasPreAnalysis_) {
+        return;  // local media files only (no streams/archives)
+    }
+    if (scanThread_ != nullptr && scanThread_->isRunning()) {
+        // Audit fix: cancelPreAnalysis() resets scanCancel_ at once, so
+        // without this guard a fast file-change/toggle started a second
+        // concurrent scan (same temp WAV, destructor joining only the
+        // newest thread -> use-after-free). One scan at a time; retry
+        // when it finishes.
+        pendingRescan_ = true;
+        return;
+    }
+    if (scanCancel_ != nullptr) {
         return;
     }
     const QString path = currentPath_;
-    const QString cachePath = preAnalysisCachePath(path);
+    int audioTrackId = 0;
+    for (const auto& track : player_.tracks()) {
+        if (track.type == QStringLiteral("audio") && track.selected) {
+            audioTrackId = track.id;
+        }
+    }
+    const QString cachePath = preAnalysisCachePath(path, audioTrackId);
     analysis::PreAnalysisResult cached;
     if (loadPreAnalysisCache(cachePath, cached)) {
         applyPreAnalysisResult(std::move(cached), path);
@@ -1870,12 +2010,6 @@ void MainWindow::maybeStartPreAnalysis() {
         audioPanel_->setPreAnalysisStatus(
             tr("Pre-analysis needs a local file with known duration"));
         return;
-    }
-    int audioTrackId = 0;
-    for (const auto& track : player_.tracks()) {
-        if (track.type == QStringLiteral("audio") && track.selected) {
-            audioTrackId = track.id;
-        }
     }
     const auto settings = audioPanel_->settings();
     const double ceilingDb = settings.ceilingEnabled ? settings.ceilingDb
@@ -1894,9 +2028,12 @@ void MainWindow::maybeStartPreAnalysis() {
     scanProgress_->setVisible(true);
     audioPanel_->setPreAnalysisStatus(tr("Analysing audio... %1%").arg(0));
 
+    // Error strings are translated HERE on the GUI thread: tr() /
+    // QTranslator lookup is not documented thread-safe for the worker.
+    const QString scanFailedText = tr("Audio scan failed for: %1").arg(path);
     auto* thread = QThread::create(
         [this, path, cachePath, duration, audioTrackId, ceilingDb, levelling,
-         cancel] {
+         cancel, scanFailedText] {
             analysis::EventMapConfig config;
             bool analyserReady = false;
             std::unique_ptr<analysis::StreamingAnalyser> analyser;
@@ -1904,8 +2041,8 @@ void MainWindow::maybeStartPreAnalysis() {
             const double segmentSeconds = 60.0;
             const QString wavPath =
                 QDir::tempPath() + QStringLiteral("/lightplay-scan-") +
-                QFileInfo(cachePath).completeBaseName() +
-                QStringLiteral(".wav");
+                QUuid::createUuid().toString(QUuid::WithoutBraces) +
+                QStringLiteral(".wav");  // unique: no cross-instance clash
             for (double start = 0.0; start < duration; start += segmentSeconds) {
                 if (cancel->load()) {
                     break;
@@ -1914,6 +2051,9 @@ void MainWindow::maybeStartPreAnalysis() {
                 if (!player_.dumpAudioSegmentToWav(path, start, length,
                                                    audioTrackId, wavPath,
                                                    cancel.get(), &error)) {
+                    if (error.isEmpty() && !cancel->load()) {
+                        error = scanFailedText;
+                    }
                     break;
                 }
                 QFile wav(wavPath);
@@ -1936,7 +2076,7 @@ void MainWindow::maybeStartPreAnalysis() {
                 }
                 QFile::remove(wavPath);
                 if (!fed) {
-                    error = tr("Audio scan failed for: %1").arg(path);
+                    error = scanFailedText;
                     break;
                 }
                 if (channels != config.channels ||
@@ -1944,10 +2084,7 @@ void MainWindow::maybeStartPreAnalysis() {
                     // Safety net: dump should always be 48 kHz stereo;
                     // if a future mpv changes that, fail loudly instead
                     // of analysing with skewed timing/energy.
-                    error = tr("Pre-analysis supports 48 kHz stereo for now "
-                               "(file is %1 Hz, %2 channels)")
-                                .arg(sampleRate)
-                                .arg(static_cast<int>(channels));
+                    error = scanFailedText;  // format mismatch: fail loudly
                     break;
                 }
                 const int percent = static_cast<int>(
@@ -1994,6 +2131,10 @@ void MainWindow::maybeStartPreAnalysis() {
     connect(thread, &QThread::finished, this, [this, thread] {
         if (scanThread_ == thread) {
             scanThread_ = nullptr;
+        }
+        if (pendingRescan_) {
+            pendingRescan_ = false;
+            maybeStartPreAnalysis();  // file changed during the scan
         }
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
