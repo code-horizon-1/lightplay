@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lightplay/audio/loudness.hpp"
+#include "lightplay/waveform/peaks.hpp"
 
 #include <cstddef>
 #include <vector>
@@ -64,5 +65,52 @@ struct EventMap {
 // curve is extended with its last value).
 [[nodiscard]] audio::GainCurve combineMin(const audio::GainCurve& a,
                                           const audio::GainCurve& b);
+
+// ---------------------------------------------------------------------------
+// Streaming pre-analysis (whole file first, bounded RAM).
+//
+// The scan pipeline decodes a file in chunks (never whole-file PCM: 2 h
+// stereo float is ~2.8 GB) and feeds each chunk here. State is one bin
+// per 10 ms hop holding peak + mean-square energy: 720k bins for a 2 h
+// film, ~5.8 MB, freed after finalise(). A 10 ms bin still preserves a
+// 3-12 ms gunshot's peak exactly (peak is a max, not an average), so
+// detection quality matches the 1 ms whole-buffer path for safety;
+// event timing resolution is 10 ms, far inside the 250 ms pre-duck ramp.
+// ---------------------------------------------------------------------------
+struct PreAnalysisResult {
+    EventMap map;
+    audio::GainCurve gainCurve;  // pure gain (dB/hop): timbre untouched
+    std::vector<waveform::PeakBucket> peaks;  // 50 buckets/s, real file
+    double durationSeconds = 0.0;
+};
+
+class StreamingAnalyser {
+public:
+    explicit StreamingAnalyser(EventMapConfig config) : config_(config) {}
+
+    // Feed one decoded chunk (any size; chunk boundaries are invisible).
+    void addChunk(const float* interleaved, std::size_t frames);
+    [[nodiscard]] double secondsAnalysed() const noexcept;
+    // Bytes held by the streaming state (RAM-budget gate evidence).
+    [[nodiscard]] std::size_t stateBytes() const noexcept;
+
+    // ceilingDb: fixed ceiling the ducking curve enforces.
+    // levellingEnabled: also ride programme loudness toward the target;
+    // when off the curve only ever cuts (never boosts above 0 dB).
+    [[nodiscard]] PreAnalysisResult finalise(double ceilingDb,
+                                             bool levellingEnabled) const;
+
+private:
+    struct Bin {
+        float peak = 0.0f;        // max |sample| in the hop
+        float meanSquare = 0.0f;  // mean s^2 over frames*channels
+    };
+    EventMapConfig config_;
+    std::vector<Bin> bins_;
+    std::size_t framesInBin_ = 0;
+    double binSumSquares_ = 0.0;
+    float binPeak_ = 0.0f;
+    std::size_t totalFrames_ = 0;
+};
 
 } // namespace lightplay::analysis
