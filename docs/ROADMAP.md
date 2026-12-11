@@ -17,13 +17,13 @@ place; new files are added only when a feature genuinely needs one.
 | Optional waveform, loud peaks coloured | `waveform/peaks`, `WaveformWidget` | 1 | Real peaks from pre-analysis scan wired; Windows verification pending |
 | EQ / dialogue boost / downmix | `audio/equalizer`, `audio/downmix` | 1 | Core done; panel wired |
 | Subtitles incl. dual, delay, styling (optional/off) | libmpv/libass via `MpvPlayer` | 1–2 | Tracks/dual/delay/visibility/size + styling UI (colour/outline/position/bold/font/ASS-override) done; online search todo |
-| Tools: transcode / merge / trim / GIF | FFmpeg job UI | 2 | Todo |
+| Tools: transcode / merge / trim / GIF | core `tools/encode_job` + second libmpv handle | 2 | Wired 2026-12-11: MP4/MKV/WebM/MP3/GIF/copy-trim/merge, progress+cancel, Arabic 216/216; Windows verification pending |
 | Web player servers in-program | yt-dlp resolver tier + direct HLS/DASH | 2 | Direct URL/HLS done; resolver tier todo; DRM honestly excluded |
-| Arabic UI + RTL | `src/ui/arabic_translator.*`, Language menu | 1 | Done 2026-12-11: 194/194 unique strings, embedded translator, media controls stay LTR by design |
+| Arabic UI + RTL | `src/ui/arabic_translator.*`, Language menu | 1 | Done 2026-12-11: 216/216 unique strings, embedded translator, media controls stay LTR by design |
 | Speech → Arabic text translation (API) | Gemini client, chunking, timing repair | 3 | Designed |
 | Learn burned-in subtitle style | OCR extraction + few-shot style/glossary | 3 | Designed |
-| Shell: associations, context menu, protocol | installer + shell extension | 2 | Todo (Default Apps UX, no hash hacking) |
-| Installer + updates, no resident process | Inno Setup per-user + WinSparkle | 2 | CI portable ZIP first |
+| Shell: associations, context menu, protocol | `packaging/lightplay.iss` | 2 | Script written (30 ext, Default Apps UX, no hash hacking); ISCC CI build todo |
+| Installer + updates, no resident process | Inno Setup per-user + WinSparkle | 2 | Portable ZIP in CI; per-user .iss written; signed update todo |
 | Code signing | SignPath (OSS) | 2 | Repo is public OSS |
 | Provable in-chain ceiling | fork-mpv native filter hosting core | 4 | Only if demanded |
 
