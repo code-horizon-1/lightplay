@@ -135,6 +135,23 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
     setOption("keep-open", "yes");
     setOption("sub-auto", "no");  // subtitles optional/off by default
     setOption("ytdl", "yes");     // web streams via yt-dlp when present
+    // Bandwidth + RAM budget (user rule 2026-12-11): pull only the chosen
+    // quality, bounded buffers, no background/prefetch downloads. mpv
+    // defaults are demuxer-max-bytes=150MiB + back=75MiB of RAM cache;
+    // ours caps total stream cache at 40MiB and look-ahead at 20 s, so
+    // abandoning/seeking wastes at most ~20 s of the chosen stream.
+    setOption("cache", "yes");
+    setOption("cache-secs", "20");
+    setOption("demuxer-max-bytes", "32MiB");
+    setOption("demuxer-max-back-bytes", "8MiB");
+    setOption("demuxer-readahead-secs", "5");
+    setOption("cache-on-disk", "no");
+    setOption("prefetch-playlist", "no");
+    // Cap web quality at 1080p H.264 (hardware-decodable on the target
+    // 6th-gen Intel; higher would burn CPU and bandwidth for nothing).
+    setOption("ytdl-format",
+              "bestvideo[height<=?1080][vcodec^=avc1]+bestaudio/"
+              "best[height<=?1080]/best");
     setOption("audio-pitch-correction", "yes");  // rate change keeps pitch
     setOption("screenshot-format", "png");
     setOption("sub-visibility", "no");  // subtitles off until user enables
