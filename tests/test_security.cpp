@@ -17,6 +17,7 @@
 #include "lightplay/subtitles/opensubtitles.hpp"
 #include "lightplay/tools/encode_job.hpp"
 
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -206,10 +207,11 @@ LP_TEST(security_wav_and_moviehash_fuzz) {
     std::string wav(44, '\0');
     wav.replace(0, 4, "RIFF"); wav.replace(8, 4, "WAVE");
     wav.replace(12, 4, "fmt "); wav[16] = 16; wav[20] = 1; wav[22] = 2;
-    wav[24] = char(0x80); wav[25] = char(0xBB);  // 48000
+    wav[24] = std::bit_cast<char>(std::uint8_t{0x80});  // 48000, little-endian
+    wav[25] = std::bit_cast<char>(std::uint8_t{0xBB});
     wav[34] = 16;
     wav.replace(36, 4, "data");
-    wav[40] = wav[41] = wav[42] = wav[43] = char(0xFF);
+    wav[40] = wav[41] = wav[42] = wav[43] = std::bit_cast<char>(std::uint8_t{0xFF});
     auto out = subtitles::wavToMono16k(
         reinterpret_cast<const std::uint8_t*>(wav.data()), wav.size());
     LP_CHECK(out.empty());
