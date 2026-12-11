@@ -15,6 +15,14 @@ struct MpvEvent {
     unsigned long long replyUserdata;
     void* data;
 };
+// mpv_event_end_file: reason 0 = EOF, 2 = stop, 3 = quit, 4 = error,
+// 5 = redirect (loadfile replaced the file). Only EOF means "finished"
+// for playlist auto-advance; treating stop/redirect as finished would
+// skip tracks whenever the user opens another file.
+struct MpvEventEndFile {
+    int reason;
+    int error;
+};
 
 namespace {
 using MpvCreateFn = mpv_handle* (*)();
@@ -26,9 +34,12 @@ using MpvGetPropertyFn = int (*)(mpv_handle*, const char*, int, void*);
 using MpvCommandFn = int (*)(mpv_handle*, const char**);
 using MpvWaitEventFn = MpvEvent* (*)(mpv_handle*, double);
 using MpvErrorStringFn = const char* (*)(int);
+using MpvGetPropertyStringFn = char* (*)(mpv_handle*, const char*);
+using MpvFreeFn = void (*)(void*);
 
 constexpr int kMpvFormatDouble = 5;
 constexpr int kMpvFormatFlag = 3;
+constexpr int kMpvFormatInt64 = 4;
 constexpr int kMpvEventEndFile = 7;
 constexpr int kMpvEventFileLoaded = 8;
 
@@ -41,6 +52,8 @@ MpvGetPropertyFn fnGetProperty = nullptr;
 MpvCommandFn fnCommand = nullptr;
 MpvWaitEventFn fnWaitEvent = nullptr;
 MpvErrorStringFn fnErrorString = nullptr;
+MpvGetPropertyStringFn fnGetPropertyString = nullptr;
+MpvFreeFn fnFree = nullptr;
 
 template <typename Fn>
 bool resolve(QLibrary& library, const char* name, Fn& out) {
@@ -90,7 +103,10 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
                           resolve(*library_, "mpv_get_property", fnGetProperty) &&
                           resolve(*library_, "mpv_command", fnCommand) &&
                           resolve(*library_, "mpv_wait_event", fnWaitEvent) &&
-                          resolve(*library_, "mpv_error_string", fnErrorString);
+                          resolve(*library_, "mpv_error_string", fnErrorString) &&
+                          resolve(*library_, "mpv_get_property_string",
+                                  fnGetPropertyString) &&
+                          resolve(*library_, "mpv_free", fnFree);
     if (!resolved) {
         if (errorOut != nullptr) {
             *errorOut = tr("libmpv is missing required client API symbols.");
@@ -119,6 +135,9 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
     setOption("keep-open", "yes");
     setOption("sub-auto", "no");  // subtitles optional/off by default
     setOption("ytdl", "yes");     // web streams via yt-dlp when present
+    setOption("audio-pitch-correction", "yes");  // rate change keeps pitch
+    setOption("screenshot-format", "png");
+    setOption("sub-visibility", "no");  // subtitles off until user enables
 
     if (fnInitialize(handle_) < 0) {
         if (errorOut != nullptr) {
@@ -273,6 +292,216 @@ bool MpvPlayer::isPaused() const {
     return fnGetProperty(handle_, "pause", kMpvFormatFlag, &flag) >= 0 && flag != 0;
 }
 
+
+QString MpvPlayer::propertyString(const char* name) const {
+    if (handle_ == nullptr || fnGetPropertyString == nullptr) {
+        return {};
+    }
+    char* raw = fnGetPropertyString(handle_, name);
+    if (raw == nullptr) {
+        return {};
+    }
+    const QString value = QString::fromUtf8(raw);
+    fnFree(raw);
+    return value;
+}
+
+double MpvPlayer::propertyDouble(const char* name, double fallback) const {
+    if (handle_ == nullptr) {
+        return fallback;
+    }
+    double value = fallback;
+    return fnGetProperty(handle_, name, kMpvFormatDouble, &value) >= 0 ? value
+                                                                         : fallback;
+}
+
+bool MpvPlayer::propertyFlag(const char* name, bool fallback) const {
+    if (handle_ == nullptr) {
+        return fallback;
+    }
+    int flag = fallback ? 1 : 0;
+    return fnGetProperty(handle_, name, kMpvFormatFlag, &flag) >= 0 ? flag != 0
+                                                                     : fallback;
+}
+
+double MpvPlayer::speed() const { return propertyDouble("speed", 1.0); }
+
+void MpvPlayer::setMuted(bool muted) {
+    setPropertyString("mute", muted ? QStringLiteral("yes") : QStringLiteral("no"));
+}
+
+bool MpvPlayer::isMuted() const { return propertyFlag("mute", false); }
+
+void MpvPlayer::frameStep() {
+    const char* args[] = {"frame-step", nullptr};
+    command(args);
+}
+
+void MpvPlayer::frameBackStep() {
+    const char* args[] = {"frame-back-step", nullptr};
+    command(args);
+}
+
+void MpvPlayer::nextChapter() {
+    const char* args[] = {"add", "chapter", "1", nullptr};
+    command(args);
+}
+
+void MpvPlayer::previousChapter() {
+    const char* args[] = {"add", "chapter", "-1", nullptr};
+    command(args);
+}
+
+void MpvPlayer::setLoopFile(bool loop) {
+    setPropertyString("loop-file",
+                      loop ? QStringLiteral("inf") : QStringLiteral("no"));
+}
+
+void MpvPlayer::setAbLoop(double startSeconds, double endSeconds) {
+    setPropertyString("ab-loop-a",
+                      startSeconds < 0.0 ? QStringLiteral("no")
+                                         : QString::number(startSeconds, 'f', 3));
+    setPropertyString("ab-loop-b",
+                      endSeconds < 0.0 ? QStringLiteral("no")
+                                       : QString::number(endSeconds, 'f', 3));
+}
+
+void MpvPlayer::clearAbLoop() { setAbLoop(-1.0, -1.0); }
+
+QVector<MpvPlayer::TrackInfo> MpvPlayer::tracks() const {
+    QVector<TrackInfo> result;
+    if (handle_ == nullptr) {
+        return result;
+    }
+    long long count = 0;
+    if (fnGetProperty(handle_, "track-list/count", kMpvFormatInt64, &count) < 0) {
+        return result;
+    }
+    for (long long i = 0; i < count; ++i) {
+        const QString base = QStringLiteral("track-list/%1/").arg(i);
+        TrackInfo track;
+        long long id = 0;
+        const QByteArray idName = (base + QStringLiteral("id")).toUtf8();
+        if (fnGetProperty(handle_, idName.constData(), kMpvFormatInt64, &id) >= 0) {
+            track.id = static_cast<int>(id);
+        }
+        track.type = propertyString((base + QStringLiteral("type")).toUtf8().constData());
+        track.title =
+            propertyString((base + QStringLiteral("title")).toUtf8().constData());
+        track.language =
+            propertyString((base + QStringLiteral("lang")).toUtf8().constData());
+        track.codec =
+            propertyString((base + QStringLiteral("codec")).toUtf8().constData());
+        track.selected =
+            propertyFlag((base + QStringLiteral("selected")).toUtf8().constData(),
+                         false);
+        result.push_back(track);
+    }
+    return result;
+}
+
+namespace {
+QString trackIdValue(int id) {
+    return id <= 0 ? QStringLiteral("no") : QString::number(id);
+}
+}  // namespace
+
+void MpvPlayer::setAudioTrack(int id) {
+    setPropertyString("aid", trackIdValue(id));
+}
+
+void MpvPlayer::setSubtitleTrack(int id) {
+    setPropertyString("sid", trackIdValue(id));
+    if (id > 0) {
+        setSubtitleVisible(true);
+    }
+}
+
+void MpvPlayer::setSecondarySubtitleTrack(int id) {
+    setPropertyString("secondary-sid", trackIdValue(id));
+    if (id > 0) {
+        setPropertyString("secondary-sub-visibility", QStringLiteral("yes"));
+    }
+}
+
+void MpvPlayer::addSubtitleFile(const QString& path) {
+    const QByteArray utf8 = path.toUtf8();
+    const char* args[] = {"sub-add", utf8.constData(), "select", nullptr};
+    if (command(args)) {
+        setSubtitleVisible(true);
+    }
+}
+
+void MpvPlayer::addAudioFile(const QString& path) {
+    const QByteArray utf8 = path.toUtf8();
+    const char* args[] = {"audio-add", utf8.constData(), "select", nullptr};
+    command(args);
+}
+
+void MpvPlayer::setSubtitleVisible(bool visible) {
+    setPropertyString("sub-visibility",
+                      visible ? QStringLiteral("yes") : QStringLiteral("no"));
+}
+
+void MpvPlayer::setSubtitleDelaySeconds(double seconds) {
+    setPropertyDouble("sub-delay", std::clamp(seconds, -60.0, 60.0));
+}
+
+void MpvPlayer::setSecondarySubtitleDelaySeconds(double seconds) {
+    setPropertyDouble("secondary-sub-delay", std::clamp(seconds, -60.0, 60.0));
+}
+
+void MpvPlayer::setAudioDelaySeconds(double seconds) {
+    setPropertyDouble("audio-delay", std::clamp(seconds, -10.0, 10.0));
+}
+
+void MpvPlayer::setSubtitleScale(double scale) {
+    setPropertyDouble("sub-scale", std::clamp(scale, 0.1, 5.0));
+}
+
+void MpvPlayer::setSubtitleFontSize(int points) {
+    setPropertyDouble("sub-font-size",
+                      static_cast<double>(std::clamp(points, 8, 120)));
+}
+
+void MpvPlayer::setAspectRatioOverride(const QString& ratio) {
+    setPropertyString("video-aspect-override", ratio);
+}
+
+void MpvPlayer::setRotationDegrees(int degrees) {
+    const int normalised = ((degrees % 360) + 360) % 360;
+    setPropertyString("video-rotate", QString::number(normalised));
+}
+
+int MpvPlayer::rotationDegrees() const {
+    return static_cast<int>(propertyDouble("video-rotate", 0.0));
+}
+
+void MpvPlayer::setDeinterlace(bool enabled) {
+    setPropertyString("deinterlace",
+                      enabled ? QStringLiteral("yes") : QStringLiteral("no"));
+}
+
+void MpvPlayer::setVideoAdjustment(const QString& name, int value) {
+    static const QStringList kAllowed = {QStringLiteral("brightness"),
+                                         QStringLiteral("contrast"),
+                                         QStringLiteral("saturation"),
+                                         QStringLiteral("gamma"),
+                                         QStringLiteral("hue")};
+    if (!kAllowed.contains(name)) {
+        return;
+    }
+    setPropertyString(name.toUtf8().constData(),
+                      QString::number(std::clamp(value, -100, 100)));
+}
+
+bool MpvPlayer::screenshotToFile(const QString& path, bool includeSubtitles) {
+    const QByteArray utf8 = path.toUtf8();
+    const char* args[] = {"screenshot-to-file", utf8.constData(),
+                          includeSubtitles ? "subtitles" : "video", nullptr};
+    return command(args);
+}
+
 void MpvPlayer::pollEvents() {
     if (handle_ == nullptr) {
         return;
@@ -282,16 +511,26 @@ void MpvPlayer::pollEvents() {
             break;
         }
         if (event->eventId == kMpvEventEndFile) {
-            emit playbackFinished();
+            const auto* endFile =
+                static_cast<const MpvEventEndFile*>(event->data);
+            if (endFile == nullptr || endFile->reason == 0) {
+                emit playbackFinished();
+            }
         }
         if (event->eventId == kMpvEventFileLoaded) {
             applyAudioSettings(audioSettings_);
+            emit fileLoaded();
         }
     }
     const double position = positionSeconds();
     if (std::abs(position - lastPosition_) > 0.05) {
         lastPosition_ = position;
         emit positionChanged(position);
+    }
+    const bool paused = isPaused();
+    if (paused != lastPaused_) {
+        lastPaused_ = paused;
+        emit pausedChanged(paused);
     }
     const double duration = durationSeconds();
     if (std::abs(duration - lastDuration_) > 0.05) {
