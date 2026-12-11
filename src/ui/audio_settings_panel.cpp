@@ -51,6 +51,10 @@ AudioSettingsPanel::AudioSettingsPanel(QWidget* parent) : QWidget(parent) {
         tr("Pre-analyse whole file first (no scream ever reaches you)"),
         antiShouting);
     antiLayout->addRow(preAnalysisCheck_);
+    realtimeCheck_ = new QCheckBox(
+        tr("Realtime mode: analyse 2 seconds ahead while playing"),
+        antiShouting);
+    antiLayout->addRow(realtimeCheck_);
     preAnalysisStatus_ = new QLabel(antiShouting);
     preAnalysisStatus_->setWordWrap(true);
     antiLayout->addRow(preAnalysisStatus_);
@@ -106,6 +110,18 @@ AudioSettingsPanel::AudioSettingsPanel(QWidget* parent) : QWidget(parent) {
     widenerRow->addWidget(widenerSlider_);
     widenerRow->addWidget(widenerValue_);
     fxLayout->addRow(tr("Stereo widener"), widenerRow);
+    exciterSlider_ = makeDbSlider(fxGroup, 0, 100, 0);
+    exciterValue_ = new QLabel(QStringLiteral("0%"), fxGroup);
+    auto* exciterRow = new QHBoxLayout();
+    exciterRow->addWidget(exciterSlider_);
+    exciterRow->addWidget(exciterValue_);
+    fxLayout->addRow(tr("Exciter (fidelity)"), exciterRow);
+    reverbSlider_ = makeDbSlider(fxGroup, 0, 100, 0);
+    reverbValue_ = new QLabel(QStringLiteral("0%"), fxGroup);
+    auto* reverbRow = new QHBoxLayout();
+    reverbRow->addWidget(reverbSlider_);
+    reverbRow->addWidget(reverbValue_);
+    fxLayout->addRow(tr("Reverb (ambience)"), reverbRow);
     root->addWidget(fxGroup);
     root->addStretch(1);
 
@@ -113,6 +129,8 @@ AudioSettingsPanel::AudioSettingsPanel(QWidget* parent) : QWidget(parent) {
     connect(levellingCheck_, &QCheckBox::toggled, this, onChanged);
     connect(preAnalysisCheck_, &QCheckBox::toggled, this,
             &AudioSettingsPanel::preAnalysisToggled);
+    connect(realtimeCheck_, &QCheckBox::toggled, this,
+            &AudioSettingsPanel::realtimeToggled);
     connect(ceilingCheck_, &QCheckBox::toggled, this, onChanged);
     connect(eqCheck_, &QCheckBox::toggled, this, onChanged);
     connect(ceilingSlider_, &QSlider::valueChanged, this, [this](int v) {
@@ -134,6 +152,14 @@ AudioSettingsPanel::AudioSettingsPanel(QWidget* parent) : QWidget(parent) {
         widenerValue_->setText(QStringLiteral("%1%").arg(v));
         emitSettings();
     });
+    connect(exciterSlider_, &QSlider::valueChanged, this, [this](int v) {
+        exciterValue_->setText(QStringLiteral("%1%").arg(v));
+        emitSettings();
+    });
+    connect(reverbSlider_, &QSlider::valueChanged, this, [this](int v) {
+        reverbValue_->setText(QStringLiteral("%1%").arg(v));
+        emitSettings();
+    });
 }
 
 player::MpvPlayer::AudioSettings AudioSettingsPanel::settings() const {
@@ -145,6 +171,8 @@ player::MpvPlayer::AudioSettings AudioSettingsPanel::settings() const {
     settings.eqEnabled = eqCheck_->isChecked();
     settings.bassGainDb = bassSlider_->value() / 10.0;
     settings.stereoWidener = widenerSlider_->value() / 100.0;
+    settings.exciterAmount = exciterSlider_->value() / 100.0;
+    settings.reverbAmount = reverbSlider_->value() / 100.0;
     for (int i = 0; i < 10; ++i) {
         settings.eqGainDb[i] = eqSliders_[i]->value() / 10.0;
     }
@@ -164,5 +192,11 @@ void AudioSettingsPanel::setPreAnalysisEnabled(bool enabled) {
 }
 void AudioSettingsPanel::setPreAnalysisStatus(const QString& text) {
     preAnalysisStatus_->setText(text);
+}
+bool AudioSettingsPanel::realtimeEnabled() const {
+    return realtimeCheck_->isChecked();
+}
+void AudioSettingsPanel::setRealtimeEnabled(bool enabled) {
+    realtimeCheck_->setChecked(enabled);
 }
 }  // namespace lightplay::ui
