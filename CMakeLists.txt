@@ -141,15 +141,30 @@ install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 # CI stage annotations (2026-12-11): Windows job fails with logs behind
 # sign-in; these notices pinpoint the last stage reached on the run page.
 message(STATUS "::notice::LightPlay configure reached end of CMakeLists")
+# Serialize Windows targets so annotations show the failing stage in order.
+if(TARGET LightPlay AND TARGET lightplay_core_tests)
+    add_dependencies(LightPlay lightplay_core_tests)
+endif()
+if(TARGET LightPlayThumbnail AND TARGET LightPlay)
+    add_dependencies(LightPlayThumbnail LightPlay)
+endif()
+add_custom_command(TARGET lightplay_core PRE_BUILD
+    COMMAND ${CMAKE_COMMAND} -E echo "::notice::stage core start")
+add_custom_command(TARGET lightplay_core POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E echo "::notice::stage core built")
 if(TARGET lightplay_core_tests)
     add_custom_command(TARGET lightplay_core_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E echo "::notice::core tests built")
 endif()
 if(TARGET LightPlay)
+    add_custom_command(TARGET LightPlay PRE_BUILD
+        COMMAND ${CMAKE_COMMAND} -E echo "::notice::stage app start")
     add_custom_command(TARGET LightPlay POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E echo "::notice::LightPlay app built")
 endif()
 if(TARGET LightPlayThumbnail)
+    add_custom_command(TARGET LightPlayThumbnail PRE_BUILD
+        COMMAND ${CMAKE_COMMAND} -E echo "::notice::stage thumbnail start")
     add_custom_command(TARGET LightPlayThumbnail POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E echo "::notice::LightPlay thumbnail built")
 endif()
