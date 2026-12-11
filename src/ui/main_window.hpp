@@ -3,6 +3,7 @@
 #include "player/mpv_player.hpp"
 
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QStringList>
 
 class QAction;
@@ -88,6 +89,9 @@ private:
     void takeScreenshot();
     void setSpeedAndRemember(double factor);
     void showStatus(const QString& message);
+    // Alert with a translated OK button (Qt's own dialog buttons are
+    // only translated when qtbase_<lang>.qm is shipped, which we do not).
+    void showAlert(QMessageBox::Icon icon, const QString& text);
 
     player::MpvPlayer player_;
     QWidget* videoSurface_ = nullptr;
