@@ -6,14 +6,25 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QSettings>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QUrl>
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("LightPlay"));
     QApplication::setApplicationVersion(QStringLiteral("0.1.0"));
     QApplication::setOrganizationName(QStringLiteral("LightPlay"));
+    // Portable mode: a portable.txt beside the exe keeps settings in
+    // lightplay.ini next to it (no registry, nothing resident).
+    const QString exeDir = QCoreApplication::applicationDirPath();
+    if (QFile::exists(QDir(exeDir).filePath(QStringLiteral("portable.txt")))) {
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, exeDir);
+    }
 
     // Language: Arabic (embedded translation, full RTL mirroring) when
     // the system locale is Arabic or the user picked it in the Language
@@ -93,7 +104,14 @@ int main(int argc, char* argv[]) {
     }
     window.show();
     if (!args.isEmpty()) {
-        window.openFiles(args);
+        QStringList opened = args;
+        for (QString& arg : opened) {
+            if (arg.startsWith(QStringLiteral("lightplay://"))) {
+                arg = QUrl::fromPercentEncoding(
+                    arg.mid(12).toUtf8());
+            }
+        }
+        window.openFiles(opened);
     }
     return QApplication::exec();
 }
