@@ -51,15 +51,20 @@ public:
     void process(float* interleaved, std::size_t frames) noexcept;
 
 private:
-    [[nodiscard]] double framePeak(const float* frame) const noexcept;
+    // Exact cubic inter-sample peak of the segment history_[1]->history_[2]
+    // using history_[0] and the incoming frame as neighbours.
+    [[nodiscard]] double segmentPeak(const float* incoming) const noexcept;
     void pushRequiredGain(double requiredGain, std::size_t frameIndex) noexcept;
 
     Config config_;
     bool enabled_ = true;
     std::size_t delayFrames_ = 0;
     std::vector<float> delayLine_;       // ring buffer, frames * channels
+    std::vector<double> requiredGainLine_;  // per-frame hard-cap gain, ring
     std::size_t delayPos_ = 0;
-    std::vector<float> previousFrame_;   // for inter-sample interpolation
+    // Last three sanitised input frames (f-3, f-2, f-1) for exact
+    // inter-sample segment evaluation when frame f arrives.
+    std::vector<float> history_;         // 3 * channels
     // Monotonic deque of (frameIndex, requiredGain) for sliding-window min.
     std::deque<std::pair<std::size_t, double>> windowMin_;
     std::size_t frameCounter_ = 0;
