@@ -6,11 +6,18 @@
 #include <QMessageBox>
 #include <QStringList>
 
+#include "lightplay/analysis/event_map.hpp"
+
+#include <atomic>
+#include <memory>
+
 class QAction;
 class QDockWidget;
 class QLabel;
 class QListWidget;
 class QMenu;
+class QProgressBar;
+class QThread;
 class QPushButton;
 class QSlider;
 class QWidget;
@@ -81,6 +88,19 @@ private:
     void rebuildTrackMenus();
     void fillTrackMenu(QMenu* menu, const QString& type, bool secondary);
 
+    // Pre-analysis scan pipeline (segmented libmpv decode -> streaming
+    // analyser -> cache -> riding gain + real waveform peaks).
+    void maybeStartPreAnalysis();
+    void cancelPreAnalysis();
+    void applyPreAnalysisResult(analysis::PreAnalysisResult result,
+                                const QString& forPath);
+    void updateRidingGain(double positionSeconds);
+    [[nodiscard]] QString preAnalysisCachePath(const QString& path) const;
+    bool loadPreAnalysisCache(const QString& cachePath,
+                              analysis::PreAnalysisResult& out) const;
+    void savePreAnalysisCache(const QString& cachePath,
+                              const analysis::PreAnalysisResult& result) const;
+
     void toggleFullscreen();
     void toggleMiniMode();
     void applySubtitleStyle();
@@ -141,6 +161,16 @@ private:
     bool borderless_ = false;
     double abLoopStart_ = -1.0;
     qint64 lastResumeSaveMs_ = 0;
+    QProgressBar* scanProgress_ = nullptr;
+    std::shared_ptr<std::atomic<bool>> scanCancel_;
+    QThread* scanThread_ = nullptr;
+    QString scanPath_;
+    bool scanResumeAfter_ = false;
+    bool hasPreAnalysis_ = false;
+    analysis::PreAnalysisResult preAnalysis_;
+    double lastRidingGainDb_ = 0.0;
+    QString subtitleCodepage_ = QStringLiteral("auto");
+    QString httpProxy_;
 };
 
 } // namespace lightplay::ui
