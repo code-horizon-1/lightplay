@@ -14,6 +14,9 @@ namespace {
 // Sliders work in tenths of a dB for fine-grained control.
 QSlider* makeDbSlider(QWidget* parent, int minTenths, int maxTenths, int valueTenths) {
     auto* slider = new QSlider(Qt::Horizontal, parent);
+    // Level sliders grow to the right in every language (media-control
+    // convention, matching the seek/volume sliders).
+    slider->setLayoutDirection(Qt::LeftToRight);
     slider->setRange(minTenths, maxTenths);
     slider->setValue(valueTenths);
     slider->setSingleStep(1);
@@ -61,7 +64,11 @@ AudioSettingsPanel::AudioSettingsPanel(QWidget* parent) : QWidget(parent) {
     eqLayout->addWidget(eqCheck_);
     static const char* kBandLabels[10] = {"31",  "63",  "125", "250", "500",
                                           "1k",  "2k",  "4k",  "8k",  "16k"};
-    auto* bandsRow = new QHBoxLayout();
+    // Frequency bands keep low-to-high left-to-right order in RTL too.
+    auto* bandsWidget = new QWidget(eqGroup);
+    bandsWidget->setLayoutDirection(Qt::LeftToRight);
+    auto* bandsRow = new QHBoxLayout(bandsWidget);
+    bandsRow->setContentsMargins(0, 0, 0, 0);
     for (int i = 0; i < 10; ++i) {
         auto* column = new QVBoxLayout();
         eqSliders_[i] = new QSlider(Qt::Vertical, eqGroup);
@@ -73,7 +80,7 @@ AudioSettingsPanel::AudioSettingsPanel(QWidget* parent) : QWidget(parent) {
                           0, Qt::AlignHCenter);
         bandsRow->addLayout(column);
     }
-    eqLayout->addLayout(bandsRow);
+    eqLayout->addWidget(bandsWidget);
     root->addWidget(eqGroup);
     root->addStretch(1);
 
