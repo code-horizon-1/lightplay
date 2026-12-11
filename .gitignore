@@ -1,0 +1,9 @@
+build/
+package/
+*.zip
+*.7z
+mpv-dev/
+.cache/
+.vs/
+*.user
+compile_commands.json
