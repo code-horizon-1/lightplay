@@ -133,9 +133,11 @@ if(LIGHTPLAY_BUILD_UI)
             option(LIGHTPLAY_BUILD_THUMBNAIL "Build Explorer thumbnail provider DLL" ON)
             if(LIGHTPLAY_BUILD_THUMBNAIL)
                 add_library(LightPlayThumbnail SHARED
-                    src/shell/thumbnail_provider.cpp)
+                    src/shell/thumbnail_provider.cpp
+                    src/shell/thumbnail_provider.def)
                 target_link_libraries(LightPlayThumbnail PRIVATE
-                    ole32 shell32 shlwapi mfplat mfreadwrite mfuuid)
+                    ole32 shell32 shlwapi mfplat mfreadwrite mfuuid
+                    gdi32 advapi32 uuid)
                 lightplay_enable_warnings(LightPlayThumbnail)
                 install(TARGETS LightPlayThumbnail RUNTIME DESTINATION .)
             endif()
