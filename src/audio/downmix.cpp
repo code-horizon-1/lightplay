@@ -5,6 +5,7 @@
 namespace lightplay::audio {
 namespace {
 double dbToLinear(double db) noexcept { return std::pow(10.0, db / 20.0); }
+double clean(float v) noexcept { return std::isfinite(v) ? v : 0.0; }
 } // namespace
 
 std::size_t channelCount(ChannelLayout layout) noexcept {
@@ -39,24 +40,24 @@ std::vector<float> downmixToStereo(const float* interleaved, std::size_t frames,
         double right = 0.0;
         switch (config.layout) {
         case ChannelLayout::Mono:
-            left = right = interleaved[f];
+            left = right = clean(interleaved[f]);
             break;
         case ChannelLayout::Stereo:
-            left = interleaved[f * 2];
-            right = interleaved[f * 2 + 1];
+            left = clean(interleaved[f * 2]);
+            right = clean(interleaved[f * 2 + 1]);
             break;
         case ChannelLayout::FivePointOne: {
             const float* s = interleaved + f * 6;  // FL FR C LFE SL SR
-            left = s[0] + centre * s[2] + surround * s[4] + lfe * s[3];
-            right = s[1] + centre * s[2] + surround * s[5] + lfe * s[3];
+            left = clean(s[0]) + centre * clean(s[2]) + surround * clean(s[4]) + lfe * clean(s[3]);
+            right = clean(s[1]) + centre * clean(s[2]) + surround * clean(s[5]) + lfe * clean(s[3]);
             left *= norm;
             right *= norm;
             break;
         }
         case ChannelLayout::SevenPointOne: {
             const float* s = interleaved + f * 8;  // FL FR C LFE BL BR SL SR
-            left = s[0] + centre * s[2] + surround * (s[4] + s[6]) + lfe * s[3];
-            right = s[1] + centre * s[2] + surround * (s[5] + s[7]) + lfe * s[3];
+            left = clean(s[0]) + centre * clean(s[2]) + surround * (clean(s[4]) + clean(s[6])) + lfe * clean(s[3]);
+            right = clean(s[1]) + centre * clean(s[2]) + surround * (clean(s[5]) + clean(s[7])) + lfe * clean(s[3]);
             left *= norm;
             right *= norm;
             break;
