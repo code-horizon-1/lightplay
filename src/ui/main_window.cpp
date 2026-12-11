@@ -67,7 +67,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
-#if 0  // BISECT round2 CI
+#ifdef Q_OS_WIN
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -271,7 +271,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             [this](bool paused) {
                 playPauseButton_->setText(paused ? tr("Play") : tr("Pause"));
             });
-#if 0  // BISECT round2 CI
     connect(qGuiApp, &QGuiApplication::screenRemoved, this,
             [this](QScreen*) {
                 // Display/HDMI unplug: never leave the window off-screen.
@@ -285,7 +284,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 }
                 if (isFullScreen()) showNormal();
             });
-#endif
     connect(&player_, &player::MpvPlayer::fileLoaded, this, [this] {
         rebuildTrackMenus();
         maybeStartPreAnalysis();
@@ -1973,7 +1971,7 @@ void MainWindow::changeEvent(QEvent* event) {
 
 bool MainWindow::nativeEvent(const QByteArray& eventType, void* message,
                              qintptr* result) {
-#if 0  // BISECT round2 CI
+#ifdef Q_OS_WIN
     // Sleep/hibernate: pause + save before suspend; on wake stay paused
     // (never blast audio, Bluetooth endpoint may have changed).
     if (eventType == "windows_generic_MSG" && message != nullptr) {

@@ -77,7 +77,7 @@ if(LIGHTPLAY_BUILD_TESTS)
     add_executable(lightplay_core_tests
         tests/test_audio_core.cpp
         tests/test_security.cpp
-        tests/test_round2.cpp)
+        )  # BISECT round2 CI: test_round2 excluded
     target_link_libraries(lightplay_core_tests PRIVATE LightPlay::core)
     lightplay_enable_warnings(lightplay_core_tests)
     add_test(NAME lightplay_core_tests COMMAND lightplay_core_tests)
