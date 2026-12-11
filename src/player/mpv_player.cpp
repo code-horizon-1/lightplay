@@ -259,6 +259,19 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settings) {
         filters << QStringLiteral("equalizer=f=2500:width_type=o:width=1.5:g=%1")
                        .arg(settings.dialogueBoostDb, 0, 'f', 1);
     }
+    if (std::abs(settings.bassGainDb) > 0.01) {
+        filters << QStringLiteral("bass=g=%1:f=100")
+                       .arg(settings.bassGainDb, 0, 'f', 1);
+    }
+    if (settings.stereoWidener > 0.01 &&
+        propertyDouble("audio-params/channel-count", 2.0) == 2.0) {
+        // extrastereo m=1 is identity; m in (1,2] widens. Stereo only:
+        // on 5.1 it would fail the whole af chain, so it is skipped
+        // there (documented in FEATURE_PARITY).
+        filters << QStringLiteral("extrastereo=m=%1")
+                       .arg(1.0 + std::clamp(settings.stereoWidener, 0.0, 1.0),
+                            0, 'f', 2);
+    }
     filters << QStringLiteral("@ride:volume=volume=0dB");
     if (settings.ceilingEnabled) {
         // level=false is essential: alimiter's auto-makeup would otherwise
@@ -537,14 +550,14 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
 #ifdef LIGHTPLAY_WITH_LIBMPV
     if (fnCreate == nullptr) {
         if (errorOut != nullptr) {
-            *errorOut = tr("Player is not initialised.");
+            errorOut->clear(); // caller shows translated text (worker thread: no tr())
         }
         return false;
     }
     mpv_handle* scan = fnCreate();
     if (scan == nullptr) {
         if (errorOut != nullptr) {
-            *errorOut = tr("mpv_create failed.");
+            errorOut->clear();
         }
         return false;
     }
@@ -611,7 +624,7 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
     fnTerminateDestroy(scan);
     if (!ok || sawError) {
         if (errorOut != nullptr) {
-            *errorOut = tr("Audio scan failed for: %1").arg(path);
+            errorOut->clear();
         }
         return false;
     }
