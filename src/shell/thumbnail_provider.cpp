@@ -252,21 +252,26 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     }
     return TRUE;
 }
-extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid,
-                                            void** ppv) {
-    if (ppv == nullptr) return E_POINTER;
+STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {
+    if (ppv == nullptr) {
+        return E_POINTER;
+    }
     *ppv = nullptr;
-    if (clsid != kClsid) return CLASS_E_CLASSNOTAVAILABLE;
+    if (clsid != kClsid) {
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
     auto* factory = new (std::nothrow) Factory();
-    if (factory == nullptr) return E_OUTOFMEMORY;
+    if (factory == nullptr) {
+        return E_OUTOFMEMORY;
+    }
     const HRESULT hr = factory->QueryInterface(riid, ppv);
     factory->Release();
     return hr;
 }
-extern "C" __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow() {
+STDAPI DllCanUnloadNow() {
     return g_refs.load() == 0 ? S_OK : S_FALSE;
 }
-extern "C" __declspec(dllexport) HRESULT WINAPI DllRegisterServer() {
+STDAPI DllRegisterServer() {
     wchar_t path[MAX_PATH];
     if (GetModuleFileNameW(g_instance, path, MAX_PATH) == 0) return E_FAIL;
     wchar_t key[MAX_PATH];
@@ -288,7 +293,7 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DllRegisterServer() {
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return S_OK;
 }
-extern "C" __declspec(dllexport) HRESULT WINAPI DllUnregisterServer() {
+STDAPI DllUnregisterServer() {
     wchar_t key[MAX_PATH];
     for (const wchar_t* ext : kExtensions) {
         std::swprintf(key, MAX_PATH, L"Software\\Classes\\%s\\shellex\\%s", ext,
