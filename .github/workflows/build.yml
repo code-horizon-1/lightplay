@@ -4,7 +4,10 @@ name: Build
 #   actions/checkout        v7.0.1  (2026-07-20)
 #   actions/upload-artifact v7.0.2  (2026-10-07)
 #   jurplel/install-qt-action v4.5.0 (SHA b344308e4483fc892e0d27b3cd1b173ebdd95f06)
-#   Qt 6.12.1 (2026-09-30), win64_msvc2022_64
+#   Qt 6.12.0 (2026-09-30), win64_msvc2022_64
+#   (6.12.1 exists since 2026-11-23 but aqtinstall 3.3.0 cannot locate its
+#    Windows repository XML - qt6_6121 folder layout changed; 6.12.0 verified
+#    layout. Revisit when aqtinstall ships the fix, cf. aqtinstall#1062.)
 #   libmpv LGPL dev build: zhongfly/mpv-winbuild 2026-09-13-13a4bfbc1a
 #     mpv-dev-lgpl-x86_64-20260913-git-13a4bfbc1a.7z
 #     SHA-256 152188dd100c7206917ca5e4d43d5b548170ad91046cdb0415dfde0e168fb640
@@ -47,10 +50,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - name: Install Qt 6.12.1
+      - name: Install Qt 6.12.0
         uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
-          version: "6.12.1"
+          version: "6.12.0"
           arch: win64_msvc2022_64
           cache: true
 
