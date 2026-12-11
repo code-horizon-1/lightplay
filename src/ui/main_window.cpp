@@ -5,29 +5,81 @@
 #include "ui/waveform_widget.hpp"
 
 #include <QAction>
+#include <QActionGroup>
+#include <QCloseEvent>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QDirIterator>
+#include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
+#include <QRandomGenerator>
+#include <QSettings>
 #include <QSlider>
 #include <QSplitter>
+#include <QStringConverter>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include <QTextStream>
+#include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <functional>
+
 namespace lightplay::ui {
+namespace {
+
+const QStringList& mediaExtensions() {
+    static const QStringList extensions = {
+        QStringLiteral("mkv"), QStringLiteral("mp4"), QStringLiteral("avi"),
+        QStringLiteral("mov"), QStringLiteral("webm"), QStringLiteral("m4v"),
+        QStringLiteral("mpg"), QStringLiteral("mpeg"), QStringLiteral("ts"),
+        QStringLiteral("m2ts"), QStringLiteral("wmv"), QStringLiteral("flv"),
+        QStringLiteral("3gp"), QStringLiteral("ogv"), QStringLiteral("mp3"),
+        QStringLiteral("flac"), QStringLiteral("wav"), QStringLiteral("ogg"),
+        QStringLiteral("opus"), QStringLiteral("m4a"), QStringLiteral("aac"),
+        QStringLiteral("wma"), QStringLiteral("ape"), QStringLiteral("mka")};
+    return extensions;
+}
+
+QString resumeKey(const QString& path) {
+    const QByteArray hash = QCryptographicHash::hash(
+        QFileInfo(path).absoluteFilePath().toUtf8(), QCryptographicHash::Sha1);
+    return QString::fromLatin1(hash.toHex());
+}
+
+bool isUrl(const QString& pathOrUrl) {
+    return pathOrUrl.startsWith(QStringLiteral("http://")) ||
+           pathOrUrl.startsWith(QStringLiteral("https://")) ||
+           pathOrUrl.startsWith(QStringLiteral("rtmp://")) ||
+           pathOrUrl.startsWith(QStringLiteral("rtsp://"));
+}
+
+}  // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle(tr("LightPlay"));
     resize(1100, 680);
     setAcceptDrops(true);
     buildUi();
+    buildMenus();
+    loadSettings();
 
     connect(&player_, &player::MpvPlayer::positionChanged, this,
             [this](double seconds) {
@@ -37,6 +89,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 }
                 waveform_->setPositionSeconds(seconds);
                 updateTimeLabel();
+                const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                if (now - lastResumeSaveMs_ > 5000) {
+                    lastResumeSaveMs_ = now;
+                    saveResumePosition();
+                }
             });
     connect(&player_, &player::MpvPlayer::durationChanged, this,
             [this](double seconds) {
@@ -44,6 +101,28 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 waveform_->setDurationSeconds(seconds);
                 updateTimeLabel();
             });
+    connect(&player_, &player::MpvPlayer::pausedChanged, this,
+            [this](bool paused) {
+                playPauseButton_->setText(paused ? tr("Play") : tr("Pause"));
+            });
+    connect(&player_, &player::MpvPlayer::fileLoaded, this, [this] {
+        rebuildTrackMenus();
+        if (pendingResumeSeconds_ > 1.0) {
+            player_.seekSeconds(pendingResumeSeconds_);
+            showStatus(tr("Resumed at %1").arg(formatTime(pendingResumeSeconds_)));
+            pendingResumeSeconds_ = 0.0;
+        }
+    });
+    connect(&player_, &player::MpvPlayer::playbackFinished, this, [this] {
+        if (!currentPath_.isEmpty() && !isUrl(currentPath_)) {
+            clearResumePosition(currentPath_);
+        }
+        if (suppressAutoAdvance_) {
+            suppressAutoAdvance_ = false;
+            return;
+        }
+        playNext(true);
+    });
     connect(&player_, &player::MpvPlayer::errorOccurred, this,
             [this](const QString& message) {
                 QMessageBox::warning(this, tr("LightPlay"), message);
@@ -56,42 +135,27 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             [this](double seconds) { player_.seekSeconds(seconds); });
 }
 
+MainWindow::~MainWindow() = default;
+
+bool MainWindow::isSubtitleFile(const QString& path) {
+    static const QStringList extensions = {
+        QStringLiteral("srt"), QStringLiteral("ass"), QStringLiteral("ssa"),
+        QStringLiteral("vtt"), QStringLiteral("smi"), QStringLiteral("sub"),
+        QStringLiteral("sbv"), QStringLiteral("ttml")};
+    return extensions.contains(QFileInfo(path).suffix().toLower());
+}
+
+bool MainWindow::isPlaylistFile(const QString& path) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QStringLiteral("m3u") || suffix == QStringLiteral("m3u8") ||
+           suffix == QStringLiteral("pls");
+}
+
+bool MainWindow::isMediaFile(const QString& path) {
+    return mediaExtensions().contains(QFileInfo(path).suffix().toLower());
+}
+
 void MainWindow::buildUi() {
-    // Menus (all strings via tr() for Arabic translation).
-    QMenu* fileMenu = menuBar()->addMenu(tr("&File"));
-    QAction* openAction = fileMenu->addAction(tr("&Open file..."));
-    openAction->setShortcut(QKeySequence::Open);
-    connect(openAction, &QAction::triggered, this, [this] {
-        const QString path = QFileDialog::getOpenFileName(
-            this, tr("Open media file"), QString(),
-            tr("Media files (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac *.wav);;"
-               "All files (*)"));
-        if (!path.isEmpty()) {
-            openFile(path);
-        }
-    });
-    QAction* openUrlAction = fileMenu->addAction(tr("Open &URL / stream..."));
-    connect(openUrlAction, &QAction::triggered, this, [this] {
-        bool ok = false;
-        const QString url = QInputDialog::getText(
-            this, tr("Open URL"), tr("Stream or page URL:"), QLineEdit::Normal,
-            QString(), &ok);
-        if (ok && !url.trimmed().isEmpty()) {
-            openFile(url.trimmed());
-        }
-    });
-    fileMenu->addSeparator();
-    QAction* quitAction = fileMenu->addAction(tr("&Quit"));
-    quitAction->setShortcut(QKeySequence::Quit);
-    connect(quitAction, &QAction::triggered, this, &QWidget::close);
-
-    QMenu* viewMenu = menuBar()->addMenu(tr("&View"));
-    QAction* waveformAction = viewMenu->addAction(tr("Show audio &waveform"));
-    waveformAction->setCheckable(true);
-    waveformAction->setChecked(false);  // optional, off by default
-    connect(waveformAction, &QAction::toggled, this,
-            [this](bool visible) { waveform_->setVisible(visible); });
-
     auto* central = new QWidget(this);
     auto* root = new QVBoxLayout(central);
     root->setContentsMargins(0, 0, 0, 0);
@@ -115,44 +179,61 @@ void MainWindow::buildUi() {
     root->addWidget(splitter, 1);
 
     waveform_ = new WaveformWidget(central);
-    waveform_->setVisible(false);
+    waveform_->setVisible(false);  // optional, off by default
     root->addWidget(waveform_);
 
     // Transport bar.
     auto* transport = new QWidget(central);
     auto* transportLayout = new QHBoxLayout(transport);
+    auto* previousButton = new QPushButton(tr("|<"), transport);
+    previousButton->setToolTip(tr("Previous in playlist"));
     playPauseButton_ = new QPushButton(tr("Play"), transport);
     auto* stopButton = new QPushButton(tr("Stop"), transport);
+    auto* nextButton = new QPushButton(tr(">|"), transport);
+    nextButton->setToolTip(tr("Next in playlist"));
     auto* backButton = new QPushButton(tr("-10s"), transport);
     auto* forwardButton = new QPushButton(tr("+10s"), transport);
     seekSlider_ = new QSlider(Qt::Horizontal, transport);
     seekSlider_->setRange(0, 10000);
     timeLabel_ = new QLabel(QStringLiteral("00:00 / 00:00"), transport);
+    muteButton_ = new QPushButton(tr("Mute"), transport);
     volumeSlider_ = new QSlider(Qt::Horizontal, transport);
     volumeSlider_->setRange(0, 130);
     volumeSlider_->setValue(100);
     volumeSlider_->setMaximumWidth(120);
     volumeSlider_->setToolTip(tr("Volume"));
+    auto* fullscreenButton = new QPushButton(tr("Full"), transport);
+    fullscreenButton->setToolTip(tr("Fullscreen (F)"));
 
+    transportLayout->addWidget(previousButton);
     transportLayout->addWidget(playPauseButton_);
     transportLayout->addWidget(stopButton);
+    transportLayout->addWidget(nextButton);
     transportLayout->addWidget(backButton);
     transportLayout->addWidget(forwardButton);
     transportLayout->addWidget(seekSlider_, 1);
     transportLayout->addWidget(timeLabel_);
-    transportLayout->addWidget(new QLabel(tr("Vol"), transport));
+    transportLayout->addWidget(muteButton_);
     transportLayout->addWidget(volumeSlider_);
+    transportLayout->addWidget(fullscreenButton);
     root->addWidget(transport);
     setCentralWidget(central);
 
+    connect(previousButton, &QPushButton::clicked, this,
+            [this] { playPrevious(); });
+    connect(nextButton, &QPushButton::clicked, this, [this] { playNext(false); });
     connect(playPauseButton_, &QPushButton::clicked, this, [this] {
         ensurePlayerInitialised();
+        if (currentPath_.isEmpty() && !playlist_.isEmpty()) {
+            playPlaylistIndex(0);
+            return;
+        }
         player_.togglePause();
-        playPauseButton_->setText(player_.isPaused() ? tr("Play") : tr("Pause"));
     });
     connect(stopButton, &QPushButton::clicked, this, [this] {
+        suppressAutoAdvance_ = true;
+        saveResumePosition();
         player_.stop();
-        playPauseButton_->setText(tr("Play"));
     });
     connect(backButton, &QPushButton::clicked, this,
             [this] { player_.seekSeconds(-10.0, true); });
@@ -166,8 +247,377 @@ void MainWindow::buildUi() {
             player_.seekSeconds(seekSlider_->value() / 10000.0 * durationSeconds_);
         }
     });
-    connect(volumeSlider_, &QSlider::valueChanged, this,
-            [this](int value) { player_.setVolumePercent(value); });
+    connect(volumeSlider_, &QSlider::valueChanged, this, [this](int value) {
+        player_.setVolumePercent(static_cast<double>(value));
+        QSettings().setValue(QStringLiteral("player/volume"), value);
+    });
+    connect(muteButton_, &QPushButton::clicked, this, [this] {
+        const bool muted = !player_.isMuted();
+        player_.setMuted(muted);
+        muteButton_->setText(muted ? tr("Unmute") : tr("Mute"));
+        QSettings().setValue(QStringLiteral("player/muted"), muted);
+    });
+    connect(fullscreenButton, &QPushButton::clicked, this,
+            [this] { toggleFullscreen(); });
+
+    // Playlist dock (right side; toggleable, QQ-Player-style list).
+    playlistDock_ = new QDockWidget(tr("Playlist"), this);
+    playlistDock_->setObjectName(QStringLiteral("playlistDock"));
+    auto* dockBody = new QWidget(playlistDock_);
+    auto* dockLayout = new QVBoxLayout(dockBody);
+    playlistWidget_ = new QListWidget(dockBody);
+    playlistWidget_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    dockLayout->addWidget(playlistWidget_, 1);
+    auto* dockButtons = new QHBoxLayout();
+    auto* addFilesButton = new QPushButton(tr("Add files"), dockBody);
+    auto* addFolderButton = new QPushButton(tr("Add folder"), dockBody);
+    auto* removeButton = new QPushButton(tr("Remove"), dockBody);
+    auto* clearButton = new QPushButton(tr("Clear"), dockBody);
+    dockButtons->addWidget(addFilesButton);
+    dockButtons->addWidget(addFolderButton);
+    dockButtons->addWidget(removeButton);
+    dockButtons->addWidget(clearButton);
+    dockLayout->addLayout(dockButtons);
+    playlistDock_->setWidget(dockBody);
+    addDockWidget(Qt::RightDockWidgetArea, playlistDock_);
+
+    connect(playlistWidget_, &QListWidget::itemDoubleClicked, this,
+            [this](QListWidgetItem* item) {
+                playPlaylistIndex(playlistWidget_->row(item));
+            });
+    connect(addFilesButton, &QPushButton::clicked, this, [this] {
+        const QStringList paths = QFileDialog::getOpenFileNames(
+            this, tr("Add media files"), QString(),
+            tr("Media files (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac "
+               "*.wav *.m3u *.m3u8 *.pls);;All files (*)"));
+        addToPlaylist(paths, false);
+    });
+    connect(addFolderButton, &QPushButton::clicked, this, [this] {
+        const QString folder =
+            QFileDialog::getExistingDirectory(this, tr("Add folder"));
+        if (!folder.isEmpty()) {
+            addFolderToPlaylist(folder, false);
+        }
+    });
+    connect(removeButton, &QPushButton::clicked, this,
+            [this] { removeSelectedPlaylistItems(); });
+    connect(clearButton, &QPushButton::clicked, this,
+            [this] { clearPlaylist(); });
+
+    statusBar()->showMessage(tr("Ready"));
+}
+
+void MainWindow::buildMenus() {
+    QMenu* fileMenu = menuBar()->addMenu(tr("&File"));
+    QAction* openAction = fileMenu->addAction(tr("&Open file(s)..."));
+    openAction->setShortcut(QKeySequence::Open);
+    connect(openAction, &QAction::triggered, this, [this] {
+        const QStringList paths = QFileDialog::getOpenFileNames(
+            this, tr("Open media file"), QString(),
+            tr("Media files (*.mkv *.mp4 *.avi *.mov *.webm *.mp3 *.flac "
+               "*.wav);;Playlists (*.m3u *.m3u8 *.pls);;All files (*)"));
+        openFiles(paths);
+    });
+    QAction* openFolderAction = fileMenu->addAction(tr("Open &folder..."));
+    connect(openFolderAction, &QAction::triggered, this, [this] {
+        const QString folder =
+            QFileDialog::getExistingDirectory(this, tr("Open folder"));
+        if (!folder.isEmpty()) {
+            addFolderToPlaylist(folder, true);
+        }
+    });
+    QAction* openUrlAction = fileMenu->addAction(tr("Open &URL / stream..."));
+    connect(openUrlAction, &QAction::triggered, this, [this] {
+        bool ok = false;
+        const QString url = QInputDialog::getText(
+            this, tr("Open URL"), tr("Stream or page URL:"), QLineEdit::Normal,
+            QString(), &ok);
+        if (ok && !url.trimmed().isEmpty()) {
+            openFile(url.trimmed());
+        }
+    });
+    recentMenu_ = fileMenu->addMenu(tr("Recent files"));
+    fileMenu->addSeparator();
+    QAction* loadPlaylistAction = fileMenu->addAction(tr("Load playlist..."));
+    connect(loadPlaylistAction, &QAction::triggered, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("Load playlist"), QString(),
+            tr("Playlists (*.m3u *.m3u8 *.pls);;All files (*)"));
+        if (!path.isEmpty()) {
+            loadPlaylistFile(path);
+        }
+    });
+    QAction* savePlaylistAction = fileMenu->addAction(tr("Save playlist..."));
+    connect(savePlaylistAction, &QAction::triggered, this, [this] {
+        const QString path = QFileDialog::getSaveFileName(
+            this, tr("Save playlist"), QStringLiteral("playlist.m3u8"),
+            tr("M3U playlist (*.m3u8 *.m3u)"));
+        if (!path.isEmpty()) {
+            savePlaylistFile(path);
+        }
+    });
+    fileMenu->addSeparator();
+    QAction* screenshotAction = fileMenu->addAction(tr("Take screenshot"));
+    screenshotAction->setShortcut(Qt::Key_S);
+    connect(screenshotAction, &QAction::triggered, this,
+            [this] { takeScreenshot(); });
+    fileMenu->addSeparator();
+    QAction* quitAction = fileMenu->addAction(tr("&Quit"));
+    quitAction->setShortcut(QKeySequence::Quit);
+    connect(quitAction, &QAction::triggered, this, &QWidget::close);
+
+    QMenu* playbackMenu = menuBar()->addMenu(tr("&Playback"));
+    QAction* playPauseAction = playbackMenu->addAction(tr("Play / pause"));
+    connect(playPauseAction, &QAction::triggered, this, [this] {
+        ensurePlayerInitialised();
+        player_.togglePause();
+    });
+    QAction* nextAction = playbackMenu->addAction(tr("Next"));
+    nextAction->setShortcut(Qt::Key_PageDown);
+    connect(nextAction, &QAction::triggered, this, [this] { playNext(false); });
+    QAction* previousAction = playbackMenu->addAction(tr("Previous"));
+    previousAction->setShortcut(Qt::Key_PageUp);
+    connect(previousAction, &QAction::triggered, this,
+            [this] { playPrevious(); });
+    playbackMenu->addSeparator();
+    QMenu* speedMenu = playbackMenu->addMenu(tr("Playback speed"));
+    auto* speedGroup = new QActionGroup(this);
+    speedGroup->setExclusive(true);
+    const double speeds[] = {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0};
+    for (const double speed : speeds) {
+        QAction* action = speedMenu->addAction(
+            tr("%1x").arg(speed, 0, 'g', 3));
+        action->setCheckable(true);
+        action->setChecked(speed == 1.0);
+        action->setData(speed);
+        speedGroup->addAction(action);
+        connect(action, &QAction::triggered, this,
+                [this, speed] { setSpeedAndRemember(speed); });
+    }
+    playbackMenu->addSeparator();
+    QAction* frameStepAction = playbackMenu->addAction(tr("Frame step"));
+    frameStepAction->setShortcut(Qt::Key_Period);
+    connect(frameStepAction, &QAction::triggered, this,
+            [this] { player_.frameStep(); });
+    QAction* frameBackAction = playbackMenu->addAction(tr("Frame step back"));
+    frameBackAction->setShortcut(Qt::Key_Comma);
+    connect(frameBackAction, &QAction::triggered, this,
+            [this] { player_.frameBackStep(); });
+    QAction* nextChapterAction = playbackMenu->addAction(tr("Next chapter"));
+    connect(nextChapterAction, &QAction::triggered, this,
+            [this] { player_.nextChapter(); });
+    QAction* previousChapterAction =
+        playbackMenu->addAction(tr("Previous chapter"));
+    connect(previousChapterAction, &QAction::triggered, this,
+            [this] { player_.previousChapter(); });
+    playbackMenu->addSeparator();
+    QAction* abLoopAction = playbackMenu->addAction(tr("A-B loop: set point"));
+    abLoopAction->setShortcut(Qt::Key_L);
+    connect(abLoopAction, &QAction::triggered, this, [this] {
+        const double position = player_.positionSeconds();
+        if (abLoopStart_ < 0.0) {
+            abLoopStart_ = position;
+            player_.setAbLoop(abLoopStart_, -1.0);
+            showStatus(tr("A-B loop start: %1").arg(formatTime(position)));
+        } else {
+            player_.setAbLoop(abLoopStart_, position);
+            showStatus(tr("A-B loop: %1 - %2")
+                           .arg(formatTime(abLoopStart_), formatTime(position)));
+            abLoopStart_ = -1.0;
+        }
+    });
+    QAction* clearAbAction = playbackMenu->addAction(tr("A-B loop: clear"));
+    connect(clearAbAction, &QAction::triggered, this, [this] {
+        abLoopStart_ = -1.0;
+        player_.clearAbLoop();
+    });
+    loopFileAction_ = playbackMenu->addAction(tr("Loop current file"));
+    loopFileAction_->setCheckable(true);
+    connect(loopFileAction_, &QAction::toggled, this,
+            [this](bool on) { player_.setLoopFile(on); });
+    loopPlaylistAction_ = playbackMenu->addAction(tr("Loop playlist"));
+    loopPlaylistAction_->setCheckable(true);
+    shuffleAction_ = playbackMenu->addAction(tr("Shuffle playlist"));
+    shuffleAction_->setCheckable(true);
+
+    QMenu* audioMenu = menuBar()->addMenu(tr("&Audio"));
+    audioTrackMenu_ = audioMenu->addMenu(tr("Audio track"));
+    QAction* muteAction = audioMenu->addAction(tr("Mute"));
+    muteAction->setShortcut(Qt::Key_M);
+    connect(muteAction, &QAction::triggered, this,
+            [this] { muteButton_->click(); });
+    audioMenu->addSeparator();
+    QAction* audioDelayPlus = audioMenu->addAction(tr("Audio delay +0.1 s"));
+    connect(audioDelayPlus, &QAction::triggered, this, [this] {
+        audioDelaySeconds_ += 0.1;
+        player_.setAudioDelaySeconds(audioDelaySeconds_);
+        showStatus(tr("Audio delay: %1 s").arg(audioDelaySeconds_, 0, 'f', 1));
+    });
+    QAction* audioDelayMinus = audioMenu->addAction(tr("Audio delay -0.1 s"));
+    connect(audioDelayMinus, &QAction::triggered, this, [this] {
+        audioDelaySeconds_ -= 0.1;
+        player_.setAudioDelaySeconds(audioDelaySeconds_);
+        showStatus(tr("Audio delay: %1 s").arg(audioDelaySeconds_, 0, 'f', 1));
+    });
+    QAction* audioDelayReset = audioMenu->addAction(tr("Audio delay reset"));
+    connect(audioDelayReset, &QAction::triggered, this, [this] {
+        audioDelaySeconds_ = 0.0;
+        player_.setAudioDelaySeconds(0.0);
+    });
+
+    QMenu* subtitleMenu = menuBar()->addMenu(tr("&Subtitles"));
+    subtitleTrackMenu_ = subtitleMenu->addMenu(tr("Subtitle track"));
+    secondarySubtitleMenu_ = subtitleMenu->addMenu(tr("Second subtitle track"));
+    subtitleVisibleAction_ = subtitleMenu->addAction(tr("Show subtitles"));
+    subtitleVisibleAction_->setCheckable(true);
+    subtitleVisibleAction_->setChecked(false);  // off by default (user spec)
+    subtitleVisibleAction_->setShortcut(Qt::Key_V);
+    connect(subtitleVisibleAction_, &QAction::toggled, this,
+            [this](bool visible) { player_.setSubtitleVisible(visible); });
+    QAction* loadSubtitleAction =
+        subtitleMenu->addAction(tr("Load subtitle file..."));
+    connect(loadSubtitleAction, &QAction::triggered, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("Load subtitle file"), QString(),
+            tr("Subtitles (*.srt *.ass *.ssa *.vtt *.smi *.sub);;All files (*)"));
+        if (!path.isEmpty()) {
+            ensurePlayerInitialised();
+            player_.addSubtitleFile(path);
+            subtitleVisibleAction_->setChecked(true);
+            QTimer::singleShot(400, this, [this] { rebuildTrackMenus(); });
+        }
+    });
+    subtitleMenu->addSeparator();
+    QAction* subDelayPlus = subtitleMenu->addAction(tr("Subtitle delay +0.1 s"));
+    subDelayPlus->setShortcut(Qt::Key_X);
+    connect(subDelayPlus, &QAction::triggered, this, [this] {
+        subtitleDelaySeconds_ += 0.1;
+        player_.setSubtitleDelaySeconds(subtitleDelaySeconds_);
+        showStatus(
+            tr("Subtitle delay: %1 s").arg(subtitleDelaySeconds_, 0, 'f', 1));
+    });
+    QAction* subDelayMinus = subtitleMenu->addAction(tr("Subtitle delay -0.1 s"));
+    subDelayMinus->setShortcut(Qt::Key_Z);
+    connect(subDelayMinus, &QAction::triggered, this, [this] {
+        subtitleDelaySeconds_ -= 0.1;
+        player_.setSubtitleDelaySeconds(subtitleDelaySeconds_);
+        showStatus(
+            tr("Subtitle delay: %1 s").arg(subtitleDelaySeconds_, 0, 'f', 1));
+    });
+    QAction* subDelayReset = subtitleMenu->addAction(tr("Subtitle delay reset"));
+    connect(subDelayReset, &QAction::triggered, this, [this] {
+        subtitleDelaySeconds_ = 0.0;
+        player_.setSubtitleDelaySeconds(0.0);
+    });
+    QAction* subBigger = subtitleMenu->addAction(tr("Subtitle size +"));
+    connect(subBigger, &QAction::triggered, this, [this] {
+        subtitleScale_ = std::min(5.0, subtitleScale_ + 0.1);
+        player_.setSubtitleScale(subtitleScale_);
+    });
+    QAction* subSmaller = subtitleMenu->addAction(tr("Subtitle size -"));
+    connect(subSmaller, &QAction::triggered, this, [this] {
+        subtitleScale_ = std::max(0.1, subtitleScale_ - 0.1);
+        player_.setSubtitleScale(subtitleScale_);
+    });
+
+    QMenu* videoMenu = menuBar()->addMenu(tr("&Video"));
+    QMenu* aspectMenu = videoMenu->addMenu(tr("Aspect ratio"));
+    auto* aspectGroup = new QActionGroup(this);
+    aspectGroup->setExclusive(true);
+    const QStringList aspects = {QStringLiteral("no"), QStringLiteral("16:9"),
+                                 QStringLiteral("4:3"), QStringLiteral("21:9"),
+                                 QStringLiteral("2.35:1"), QStringLiteral("1:1")};
+    for (const QString& aspect : aspects) {
+        QAction* action = aspectMenu->addAction(
+            aspect == QStringLiteral("no") ? tr("Default") : aspect);
+        action->setCheckable(true);
+        action->setChecked(aspect == QStringLiteral("no"));
+        aspectGroup->addAction(action);
+        connect(action, &QAction::triggered, this,
+                [this, aspect] { player_.setAspectRatioOverride(aspect); });
+    }
+    QAction* rotateAction = videoMenu->addAction(tr("Rotate 90 degrees"));
+    rotateAction->setShortcut(Qt::Key_R);
+    connect(rotateAction, &QAction::triggered, this, [this] {
+        player_.setRotationDegrees(player_.rotationDegrees() + 90);
+    });
+    QAction* rotateResetAction = videoMenu->addAction(tr("Reset rotation"));
+    connect(rotateResetAction, &QAction::triggered, this,
+            [this] { player_.setRotationDegrees(0); });
+    deinterlaceAction_ = videoMenu->addAction(tr("Deinterlace"));
+    deinterlaceAction_->setCheckable(true);
+    deinterlaceAction_->setShortcut(Qt::Key_D);
+    connect(deinterlaceAction_, &QAction::toggled, this,
+            [this](bool on) { player_.setDeinterlace(on); });
+    videoMenu->addSeparator();
+    const QStringList adjustments = {QStringLiteral("brightness"),
+                                     QStringLiteral("contrast"),
+                                     QStringLiteral("saturation"),
+                                     QStringLiteral("gamma")};
+    for (const QString& name : adjustments) {
+        QAction* plus = videoMenu->addAction(tr("%1 +5").arg(name));
+        connect(plus, &QAction::triggered, this, [this, name] {
+            QSettings settings;
+            const QString key = QStringLiteral("video/") + name;
+            const int value = std::min(100, settings.value(key, 0).toInt() + 5);
+            settings.setValue(key, value);
+            player_.setVideoAdjustment(name, value);
+            showStatus(tr("%1: %2").arg(name).arg(value));
+        });
+        QAction* minus = videoMenu->addAction(tr("%1 -5").arg(name));
+        connect(minus, &QAction::triggered, this, [this, name] {
+            QSettings settings;
+            const QString key = QStringLiteral("video/") + name;
+            const int value = std::max(-100, settings.value(key, 0).toInt() - 5);
+            settings.setValue(key, value);
+            player_.setVideoAdjustment(name, value);
+            showStatus(tr("%1: %2").arg(name).arg(value));
+        });
+    }
+    QAction* resetAdjustments =
+        videoMenu->addAction(tr("Reset video adjustments"));
+    connect(resetAdjustments, &QAction::triggered, this, [this, adjustments] {
+        QSettings settings;
+        for (const QString& name : adjustments) {
+            settings.setValue(QStringLiteral("video/") + name, 0);
+            player_.setVideoAdjustment(name, 0);
+        }
+    });
+
+    QMenu* viewMenu = menuBar()->addMenu(tr("&View"));
+    QAction* fullscreenAction = viewMenu->addAction(tr("Fullscreen"));
+    fullscreenAction->setShortcut(Qt::Key_F);
+    connect(fullscreenAction, &QAction::triggered, this,
+            [this] { toggleFullscreen(); });
+    miniModeAction_ = viewMenu->addAction(tr("Mini mode"));
+    miniModeAction_->setCheckable(true);
+    connect(miniModeAction_, &QAction::toggled, this,
+            [this](bool on) {
+                if (on != miniMode_) {
+                    toggleMiniMode();
+                }
+            });
+    QAction* alwaysOnTopAction = viewMenu->addAction(tr("Always on top"));
+    alwaysOnTopAction->setCheckable(true);
+    connect(alwaysOnTopAction, &QAction::toggled, this, [this](bool on) {
+        setWindowFlag(Qt::WindowStaysOnTopHint, on);
+        show();
+    });
+    viewMenu->addSeparator();
+    viewMenu->addAction(playlistDock_->toggleViewAction());
+    QAction* audioPanelAction = viewMenu->addAction(tr("Audio settings panel"));
+    audioPanelAction->setCheckable(true);
+    audioPanelAction->setChecked(true);
+    connect(audioPanelAction, &QAction::toggled, this,
+            [this](bool visible) { audioPanel_->setVisible(visible); });
+    QAction* waveformAction = viewMenu->addAction(tr("Show audio &waveform"));
+    waveformAction->setCheckable(true);
+    waveformAction->setChecked(false);  // optional, off by default
+    connect(waveformAction, &QAction::toggled, this,
+            [this](bool visible) { waveform_->setVisible(visible); });
+
+    rebuildTrackMenus();
+    rebuildRecentMenu();
 }
 
 void MainWindow::ensurePlayerInitialised() {
@@ -181,22 +631,501 @@ void MainWindow::ensurePlayerInitialised() {
         QMessageBox::critical(
             this, tr("LightPlay"),
             tr("The playback engine could not start.\n%1").arg(error));
-    } else {
-        player_.applyAudioSettings(audioPanel_->settings());
+        return;
     }
+    player_.applyAudioSettings(audioPanel_->settings());
+    QSettings settings;
+    player_.setVolumePercent(
+        static_cast<double>(settings.value(QStringLiteral("player/volume"), 100)
+                                .toInt()));
+    const bool muted =
+        settings.value(QStringLiteral("player/muted"), false).toBool();
+    player_.setMuted(muted);
+    muteButton_->setText(muted ? tr("Unmute") : tr("Mute"));
+    player_.setSpeed(
+        settings.value(QStringLiteral("player/speed"), 1.0).toDouble());
+    player_.setSubtitleVisible(false);  // subtitles off by default
 }
 
 void MainWindow::openFile(const QString& pathOrUrl) {
-    ensurePlayerInitialised();
-    if (playerInitialised_ && player_.openFile(pathOrUrl)) {
-        playPauseButton_->setText(tr("Pause"));
-        setWindowTitle(tr("LightPlay — %1").arg(pathOrUrl));
+    if (isPlaylistFile(pathOrUrl)) {
+        loadPlaylistFile(pathOrUrl);
+        return;
     }
+    if (isSubtitleFile(pathOrUrl) && !currentPath_.isEmpty()) {
+        ensurePlayerInitialised();
+        player_.addSubtitleFile(pathOrUrl);
+        subtitleVisibleAction_->setChecked(true);
+        QTimer::singleShot(400, this, [this] { rebuildTrackMenus(); });
+        return;
+    }
+    saveResumePosition();
+    ensurePlayerInitialised();
+    if (!playerInitialised_) {
+        return;
+    }
+    currentPath_ = pathOrUrl;
+    pendingResumeSeconds_ =
+        isUrl(pathOrUrl) ? 0.0 : savedResumePosition(pathOrUrl);
+    if (player_.openFile(pathOrUrl)) {
+        setWindowTitle(tr("LightPlay — %1")
+                           .arg(QFileInfo(pathOrUrl).fileName().isEmpty()
+                                    ? pathOrUrl
+                                    : QFileInfo(pathOrUrl).fileName()));
+        rememberRecent(pathOrUrl);
+        showStatus(tr("Playing: %1").arg(pathOrUrl));
+    }
+}
+
+void MainWindow::openFiles(const QStringList& paths) {
+    if (paths.isEmpty()) {
+        return;
+    }
+    if (paths.size() == 1) {
+        const QFileInfo info(paths.first());
+        if (info.isDir()) {
+            addFolderToPlaylist(paths.first(), true);
+            return;
+        }
+        openFile(paths.first());
+        if (isMediaFile(paths.first())) {
+            playlist_ = paths;
+            currentIndex_ = 0;
+            refreshPlaylistWidget();
+        }
+        return;
+    }
+    addToPlaylist(paths, true);
+}
+
+void MainWindow::addToPlaylist(const QStringList& paths, bool playFirst) {
+    const int firstNewIndex = static_cast<int>(playlist_.size());
+    for (const QString& path : paths) {
+        if (isPlaylistFile(path)) {
+            loadPlaylistFile(path);
+        } else if (QFileInfo(path).isDir()) {
+            addFolderToPlaylist(path, false);
+        } else {
+            playlist_.append(path);
+        }
+    }
+    refreshPlaylistWidget();
+    if (playFirst && firstNewIndex < playlist_.size()) {
+        playPlaylistIndex(firstNewIndex);
+    }
+    saveSettings();
+}
+
+void MainWindow::addFolderToPlaylist(const QString& folder, bool playFirst) {
+    QStringList found;
+    QDirIterator iterator(folder, QDir::Files,
+                          QDirIterator::Subdirectories);
+    while (iterator.hasNext()) {
+        const QString path = iterator.next();
+        if (isMediaFile(path)) {
+            found.append(path);
+        }
+    }
+    found.sort(Qt::CaseInsensitive);
+    if (found.isEmpty()) {
+        showStatus(tr("No media files found in %1").arg(folder));
+        return;
+    }
+    const int firstNewIndex = static_cast<int>(playlist_.size());
+    playlist_.append(found);
+    refreshPlaylistWidget();
+    showStatus(tr("Added %1 files from folder").arg(found.size()));
+    if (playFirst) {
+        playPlaylistIndex(firstNewIndex);
+    }
+    saveSettings();
+}
+
+void MainWindow::playPlaylistIndex(int index) {
+    if (index < 0 || index >= playlist_.size()) {
+        return;
+    }
+    currentIndex_ = index;
+    refreshPlaylistWidget();
+    openFile(playlist_.at(index));
+}
+
+void MainWindow::playNext(bool fromEndOfFile) {
+    if (playlist_.isEmpty()) {
+        return;
+    }
+    if (shuffleAction_ != nullptr && shuffleAction_->isChecked() &&
+        playlist_.size() > 1) {
+        int next = currentIndex_;
+        while (next == currentIndex_) {
+            next = static_cast<int>(QRandomGenerator::global()->bounded(
+                static_cast<quint32>(playlist_.size())));
+        }
+        playPlaylistIndex(next);
+        return;
+    }
+    const int next = currentIndex_ + 1;
+    if (next < playlist_.size()) {
+        playPlaylistIndex(next);
+    } else if (loopPlaylistAction_ != nullptr &&
+               loopPlaylistAction_->isChecked()) {
+        playPlaylistIndex(0);
+    } else if (fromEndOfFile) {
+        showStatus(tr("End of playlist"));
+        playPauseButton_->setText(tr("Play"));
+    }
+}
+
+void MainWindow::playPrevious() {
+    if (playlist_.isEmpty()) {
+        return;
+    }
+    if (player_.positionSeconds() > 3.0) {
+        player_.seekSeconds(0.0);
+        return;
+    }
+    const int previous = currentIndex_ - 1;
+    if (previous >= 0) {
+        playPlaylistIndex(previous);
+    } else if (loopPlaylistAction_ != nullptr &&
+               loopPlaylistAction_->isChecked()) {
+        playPlaylistIndex(static_cast<int>(playlist_.size()) - 1);
+    }
+}
+
+void MainWindow::refreshPlaylistWidget() {
+    playlistWidget_->clear();
+    for (int i = 0; i < playlist_.size(); ++i) {
+        const QString& path = playlist_.at(i);
+        QString label = QFileInfo(path).fileName();
+        if (label.isEmpty()) {
+            label = path;
+        }
+        if (i == currentIndex_) {
+            label = QStringLiteral("> ") + label;
+        }
+        auto* item = new QListWidgetItem(label, playlistWidget_);
+        item->setToolTip(path);
+        item->setData(Qt::UserRole, path);
+    }
+    if (currentIndex_ >= 0 && currentIndex_ < playlistWidget_->count()) {
+        playlistWidget_->setCurrentRow(currentIndex_);
+    }
+}
+
+void MainWindow::loadPlaylistFile(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, tr("LightPlay"),
+                             tr("Could not read playlist: %1").arg(path));
+        return;
+    }
+    const QDir baseDir = QFileInfo(path).absoluteDir();
+    QStringList entries;
+    QTextStream stream(&file);
+    stream.setEncoding(QStringConverter::Utf8);
+    while (!stream.atEnd()) {
+        const QString line = stream.readLine().trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) {
+            continue;
+        }
+        QString entry = line;
+        if (line.startsWith(QStringLiteral("File"), Qt::CaseInsensitive) &&
+            line.contains(QLatin1Char('='))) {
+            entry = line.section(QLatin1Char('='), 1).trimmed();  // PLS format
+        }
+        if (!isUrl(entry) && QFileInfo(entry).isRelative()) {
+            entry = baseDir.absoluteFilePath(entry);
+        }
+        entries.append(entry);
+    }
+    if (entries.isEmpty()) {
+        showStatus(tr("Playlist is empty: %1").arg(path));
+        return;
+    }
+    playlist_ = entries;
+    refreshPlaylistWidget();
+    playPlaylistIndex(0);
+}
+
+void MainWindow::savePlaylistFile(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, tr("LightPlay"),
+                             tr("Could not write playlist: %1").arg(path));
+        return;
+    }
+    QTextStream stream(&file);
+    stream.setEncoding(QStringConverter::Utf8);
+    stream << "#EXTM3U\n";
+    for (const QString& entry : playlist_) {
+        stream << "#EXTINF:-1," << QFileInfo(entry).fileName() << "\n"
+               << entry << "\n";
+    }
+    showStatus(tr("Playlist saved: %1").arg(path));
+}
+
+void MainWindow::removeSelectedPlaylistItems() {
+    const QList<QListWidgetItem*> selected = playlistWidget_->selectedItems();
+    QList<int> rows;
+    for (const QListWidgetItem* item : selected) {
+        rows.append(playlistWidget_->row(item));
+    }
+    std::sort(rows.begin(), rows.end(), std::greater<int>());
+    for (const int row : rows) {
+        if (row >= 0 && row < playlist_.size()) {
+            playlist_.removeAt(row);
+            if (row < currentIndex_) {
+                --currentIndex_;
+            }
+        }
+    }
+    refreshPlaylistWidget();
+    saveSettings();
+}
+
+void MainWindow::clearPlaylist() {
+    playlist_.clear();
+    currentIndex_ = -1;
+    refreshPlaylistWidget();
+    saveSettings();
+}
+
+void MainWindow::loadSettings() {
+    QSettings settings;
+    const QByteArray geometry =
+        settings.value(QStringLiteral("window/geometry")).toByteArray();
+    if (!geometry.isEmpty()) {
+        restoreGeometry(geometry);
+    }
+    const QByteArray state =
+        settings.value(QStringLiteral("window/state")).toByteArray();
+    if (!state.isEmpty()) {
+        restoreState(state);
+    }
+    volumeSlider_->setValue(
+        settings.value(QStringLiteral("player/volume"), 100).toInt());
+    recentFiles_ =
+        settings.value(QStringLiteral("recent/files")).toStringList();
+    playlist_ = settings.value(QStringLiteral("playlist/last")).toStringList();
+    currentIndex_ = -1;
+    refreshPlaylistWidget();
+    rebuildRecentMenu();
+}
+
+void MainWindow::saveSettings() {
+    QSettings settings;
+    settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    settings.setValue(QStringLiteral("window/state"), saveState());
+    settings.setValue(QStringLiteral("playlist/last"), playlist_);
+    settings.setValue(QStringLiteral("recent/files"), recentFiles_);
+}
+
+void MainWindow::rememberRecent(const QString& pathOrUrl) {
+    recentFiles_.removeAll(pathOrUrl);
+    recentFiles_.prepend(pathOrUrl);
+    while (recentFiles_.size() > 15) {
+        recentFiles_.removeLast();
+    }
+    rebuildRecentMenu();
+    QSettings().setValue(QStringLiteral("recent/files"), recentFiles_);
+}
+
+void MainWindow::rebuildRecentMenu() {
+    if (recentMenu_ == nullptr) {
+        return;
+    }
+    recentMenu_->clear();
+    if (recentFiles_.isEmpty()) {
+        QAction* empty = recentMenu_->addAction(tr("(empty)"));
+        empty->setEnabled(false);
+        return;
+    }
+    for (const QString& path : recentFiles_) {
+        QAction* action = recentMenu_->addAction(
+            QFileInfo(path).fileName().isEmpty() ? path
+                                                 : QFileInfo(path).fileName());
+        action->setToolTip(path);
+        connect(action, &QAction::triggered, this,
+                [this, path] { openFile(path); });
+    }
+    recentMenu_->addSeparator();
+    QAction* clearAction = recentMenu_->addAction(tr("Clear recent files"));
+    connect(clearAction, &QAction::triggered, this, [this] {
+        recentFiles_.clear();
+        rebuildRecentMenu();
+        QSettings().setValue(QStringLiteral("recent/files"), recentFiles_);
+    });
+}
+
+void MainWindow::saveResumePosition() {
+    if (currentPath_.isEmpty() || isUrl(currentPath_) ||
+        !playerInitialised_) {
+        return;
+    }
+    const double position = player_.positionSeconds();
+    if (position < 5.0) {
+        return;
+    }
+    if (durationSeconds_ > 0.0 && position > durationSeconds_ - 10.0) {
+        clearResumePosition(currentPath_);
+        return;
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("resume/") + resumeKey(currentPath_),
+                      position);
+}
+
+double MainWindow::savedResumePosition(const QString& path) const {
+    return QSettings()
+        .value(QStringLiteral("resume/") + resumeKey(path), 0.0)
+        .toDouble();
+}
+
+void MainWindow::clearResumePosition(const QString& path) {
+    QSettings().remove(QStringLiteral("resume/") + resumeKey(path));
+}
+
+void MainWindow::fillTrackMenu(QMenu* menu, const QString& type,
+                               bool secondary) {
+    menu->clear();
+    for (QActionGroup* oldGroup : menu->findChildren<QActionGroup*>()) {
+        delete oldGroup;
+    }
+    auto* group = new QActionGroup(menu);
+    group->setExclusive(true);
+    QAction* offAction = menu->addAction(tr("Off"));
+    offAction->setCheckable(true);
+    group->addAction(offAction);
+    connect(offAction, &QAction::triggered, this, [this, type, secondary] {
+        if (type == QStringLiteral("audio")) {
+            player_.setAudioTrack(0);
+        } else if (secondary) {
+            player_.setSecondarySubtitleTrack(0);
+        } else {
+            player_.setSubtitleTrack(0);
+        }
+    });
+    bool anySelected = false;
+    for (const player::MpvPlayer::TrackInfo& track : player_.tracks()) {
+        if (track.type != type) {
+            continue;
+        }
+        QString label = tr("Track %1").arg(track.id);
+        if (!track.language.isEmpty()) {
+            label += QStringLiteral(" [") + track.language + QLatin1Char(']');
+        }
+        if (!track.title.isEmpty()) {
+            label += QStringLiteral(" - ") + track.title;
+        }
+        if (!track.codec.isEmpty()) {
+            label += QStringLiteral(" (") + track.codec + QLatin1Char(')');
+        }
+        QAction* action = menu->addAction(label);
+        action->setCheckable(true);
+        action->setChecked(track.selected && !secondary);
+        if (track.selected) {
+            anySelected = true;
+        }
+        group->addAction(action);
+        const int trackId = track.id;
+        connect(action, &QAction::triggered, this,
+                [this, type, secondary, trackId] {
+                    if (type == QStringLiteral("audio")) {
+                        player_.setAudioTrack(trackId);
+                    } else if (secondary) {
+                        player_.setSecondarySubtitleTrack(trackId);
+                        subtitleVisibleAction_->setChecked(true);
+                    } else {
+                        player_.setSubtitleTrack(trackId);
+                        subtitleVisibleAction_->setChecked(true);
+                    }
+                });
+    }
+    if (!anySelected || secondary) {
+        offAction->setChecked(true);
+    }
+}
+
+void MainWindow::rebuildTrackMenus() {
+    if (audioTrackMenu_ == nullptr) {
+        return;
+    }
+    fillTrackMenu(audioTrackMenu_, QStringLiteral("audio"), false);
+    fillTrackMenu(subtitleTrackMenu_, QStringLiteral("sub"), false);
+    fillTrackMenu(secondarySubtitleMenu_, QStringLiteral("sub"), true);
+}
+
+void MainWindow::toggleFullscreen() {
+    if (isFullScreen()) {
+        showNormal();
+    } else {
+        showFullScreen();
+    }
+}
+
+void MainWindow::toggleMiniMode() {
+    miniMode_ = !miniMode_;
+    menuBar()->setVisible(!miniMode_);
+    playlistDock_->setVisible(!miniMode_);
+    audioPanel_->setVisible(!miniMode_);
+    if (miniMode_) {
+        resize(480, 320);
+        showStatus(tr("Mini mode (View menu or Esc to exit)"));
+    } else {
+        resize(1100, 680);
+    }
+    if (miniModeAction_ != nullptr) {
+        miniModeAction_->setChecked(miniMode_);
+    }
+}
+
+void MainWindow::takeScreenshot() {
+    ensurePlayerInitialised();
+    QString pictures =
+        QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if (pictures.isEmpty()) {
+        pictures = QDir::homePath();
+    }
+    const QString suggested =
+        QDir(pictures).absoluteFilePath(
+            QStringLiteral("LightPlay_%1.png")
+                .arg(QDateTime::currentDateTime().toString(
+                    QStringLiteral("yyyyMMdd_hhmmss"))));
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("Save screenshot"), suggested,
+        tr("PNG image (*.png);;JPEG image (*.jpg)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    if (player_.screenshotToFile(path, true)) {
+        showStatus(tr("Screenshot saved: %1").arg(path));
+    } else {
+        QMessageBox::warning(this, tr("LightPlay"),
+                             tr("Screenshot failed (no video?)."));
+    }
+}
+
+void MainWindow::setSpeedAndRemember(double factor) {
+    ensurePlayerInitialised();
+    player_.setSpeed(factor);
+    QSettings().setValue(QStringLiteral("player/speed"), factor);
+    showStatus(tr("Speed: %1x").arg(factor, 0, 'g', 3));
+}
+
+void MainWindow::showStatus(const QString& message) {
+    statusBar()->showMessage(message, 5000);
 }
 
 void MainWindow::showEvent(QShowEvent* event) {
     QMainWindow::showEvent(event);
     ensurePlayerInitialised();
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    saveResumePosition();
+    saveSettings();
+    QMainWindow::closeEvent(event);
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event) {
@@ -206,10 +1135,12 @@ void MainWindow::dragEnterEvent(QDragEnterEvent* event) {
 }
 
 void MainWindow::dropEvent(QDropEvent* event) {
-    const QList<QUrl> urls = event->mimeData()->urls();
-    if (!urls.isEmpty()) {
-        openFile(urls.first().isLocalFile() ? urls.first().toLocalFile()
-                                            : urls.first().toString());
+    QStringList paths;
+    for (const QUrl& url : event->mimeData()->urls()) {
+        paths.append(url.isLocalFile() ? url.toLocalFile() : url.toString());
+    }
+    if (!paths.isEmpty()) {
+        openFiles(paths);
         event->acceptProposedAction();
     }
 }
@@ -217,6 +1148,7 @@ void MainWindow::dropEvent(QDropEvent* event) {
 void MainWindow::keyPressEvent(QKeyEvent* event) {
     switch (event->key()) {
     case Qt::Key_Space:
+        ensurePlayerInitialised();
         player_.togglePause();
         break;
     case Qt::Key_Left:
@@ -225,8 +1157,27 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
     case Qt::Key_Right:
         player_.seekSeconds(5.0, true);
         break;
-    case Qt::Key_F:
-        setWindowState(windowState() ^ Qt::WindowFullScreen);
+    case Qt::Key_Up:
+        volumeSlider_->setValue(std::min(130, volumeSlider_->value() + 5));
+        break;
+    case Qt::Key_Down:
+        volumeSlider_->setValue(std::max(0, volumeSlider_->value() - 5));
+        break;
+    case Qt::Key_Escape:
+        if (isFullScreen()) {
+            showNormal();
+        } else if (miniMode_) {
+            toggleMiniMode();
+        } else {
+            QMainWindow::keyPressEvent(event);
+            return;
+        }
+        break;
+    case Qt::Key_BracketLeft:
+        setSpeedAndRemember(std::max(0.25, player_.speed() / 1.1));
+        break;
+    case Qt::Key_BracketRight:
+        setSpeedAndRemember(std::min(4.0, player_.speed() * 1.1));
         break;
     default:
         QMainWindow::keyPressEvent(event);
