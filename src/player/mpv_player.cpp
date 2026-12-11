@@ -464,6 +464,73 @@ void MpvPlayer::setSubtitleFontSize(int points) {
                       static_cast<double>(std::clamp(points, 8, 120)));
 }
 
+void MpvPlayer::setSubtitleColor(const QString& hexColor) {
+    setPropertyString("sub-color", hexColor);
+}
+
+void MpvPlayer::setSubtitleBorderColor(const QString& hexColor) {
+    setPropertyString("sub-border-color", hexColor);
+}
+
+void MpvPlayer::setSubtitleBorderSize(double size) {
+    setPropertyDouble("sub-border-size", std::clamp(size, 0.0, 10.0));
+}
+
+void MpvPlayer::setSubtitleShadowOffset(double offset) {
+    setPropertyDouble("sub-shadow-offset", std::clamp(offset, 0.0, 10.0));
+}
+
+void MpvPlayer::setSubtitleBold(bool bold) {
+    setPropertyString("sub-bold",
+                      bold ? QStringLiteral("yes") : QStringLiteral("no"));
+}
+
+void MpvPlayer::setSubtitleFont(const QString& family) {
+    if (!family.isEmpty()) {
+        setPropertyString("sub-font", family);
+    }
+}
+
+void MpvPlayer::setSubtitlePosition(int percent) {
+    setPropertyDouble("sub-pos",
+                      static_cast<double>(std::clamp(percent, 0, 150)));
+}
+
+void MpvPlayer::setSubtitleAssOverride(bool force) {
+    // "force" applies the user style over ASS/SSA embedded styles;
+    // "no" respects the subtitle author's styling (default).
+    setPropertyString("sub-ass-override",
+                      force ? QStringLiteral("force") : QStringLiteral("no"));
+}
+
+void MpvPlayer::setVideoFlip(bool horizontal, bool vertical) {
+    if (handle_ == nullptr) {
+        return;  // state stays unset; applyVideoFlip retries after init
+    }
+    if (horizontal != flipHorizontal_) {
+        flipHorizontal_ = horizontal;
+        const char* args[] = {"vf", horizontal ? "add" : "remove",
+                              horizontal ? "@lp-hflip:hflip" : "@lp-hflip",
+                              nullptr};
+        command(args);
+    }
+    if (vertical != flipVertical_) {
+        flipVertical_ = vertical;
+        const char* args[] = {"vf", vertical ? "add" : "remove",
+                              vertical ? "@lp-vflip:vflip" : "@lp-vflip",
+                              nullptr};
+        command(args);
+    }
+}
+
+bool MpvPlayer::toggleStatsOverlay() {
+    // Built-in stats script binding (mpv etc/input.conf: I). Loaded by
+    // default in libmpv; we never set load-scripts=no.
+    const char* args[] = {"script-binding", "stats/display-stats-toggle",
+                          nullptr};
+    return command(args);
+}
+
 void MpvPlayer::setAspectRatioOverride(const QString& ratio) {
     setPropertyString("video-aspect-override", ratio);
 }
