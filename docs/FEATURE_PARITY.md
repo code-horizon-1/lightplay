@@ -75,8 +75,8 @@ verification happens in CI and on the target PC (see ROADMAP).
 | Font size / scale styling | done | Size ± (`sub-scale`, persisted) + Subtitles → Subtitle style: colour presets (`sub-color`), outline ± (`sub-border-size`), position up/down (`sub-pos`), bold, font picker (`sub-font`), ASS force-style toggle (`sub-ass-override`), reset; all persisted |
 | Encoding auto-detection (UTF-8/GBK/Win-1256…) | done | Subtitles → Subtitle encoding: Auto-detect (uchardet), UTF-8, Windows-1256 Arabic (+force), GBK, Big5, Shift-JIS, Windows-1252, KOI8-R; persisted, mpv `sub-codepage`, reload subtitle to apply |
 | Online subtitle search/download | partial | Wired 2026-12-11: Subtitles → Search subtitles online (OpenSubtitles API v1, moviehash exact-file + title query, Arabic+English, top-30 by downloads, download → temp .srt → normal subtitle path; core hash/URL CI-tested). No shipped/fake API key: API requires a consumer key (403 without), user pastes their own free key once, stored in settings only. Partial until verified with a real key on Windows |
-| Speech → Arabic text translation (user addition) | todo | Gemini design in research; Phase 3 |
-| Learn burned-in subtitle style (user addition) | todo | OCR + few-shot design; Phase 3 |
+| Speech → Arabic text translation (user addition) | partial | Wired 2026-12-11: Subtitles → Translate speech to Arabic subtitles (Gemini generateContent, default gemini-3.8-flash configurable, user own key, 16 kHz mono 240 s chunks +5 s overlap, timing repair, .ar.srt loaded; core CI-tested; docs/UPDATES_AND_AI.md). Partial until verified with a real key on Windows |
+| Learn burned-in subtitle style (user addition) | partial | Few-shot style learning wired: learn from OCR/SRT example file (<=40 lines) injected into Gemini prompts. OCR engine not bundled (lightness); download-on-first-use Tesseract design in docs/UPDATES_AND_AI.md |
 
 ## Video
 
@@ -113,9 +113,9 @@ verification happens in CI and on the target PC (see ROADMAP).
 | File associations | partial | `packaging/lightplay.iss`: 30 media extensions via capabilities+OpenWithProgids (Default Apps UX, no UserChoice hacking); installer build/verification pending |
 | Context-menu entry | partial | Installer task: HKCU `*\shell\LightPlay` "Open with LightPlay"; pending installer verification |
 | `lightplay://` protocol handler | partial | Installer task + app unwraps `lightplay://<percent-encoded path/url>`; pending installer verification |
-| Thumbnail provider | todo | Optional, installer phase |
+| Thumbnail provider | todo | COM IThumbnailProvider design recorded (docs/UPDATES_AND_AI.md); separate signed DLL + Explorer verification required, not faked. In-app media library done (below) |
 | Per-user installer, no admin, no resident process | partial | CI portable ZIP done; Inno Setup script `packaging/lightplay.iss` (per-user %LocalAppData%, Win10 17763+, tasks for assoc/context/protocol) written, ISCC build in CI still todo (workflow untouched this batch) |
-| Auto-update, SHA-256 + signature verified | todo | WinSparkle + SignPath (public OSS) planned; MD5 explicitly not replicated |
+| Auto-update, SHA-256 + signature verified | partial | Check-only flow wired: Help → Check for updates (appcast parse HTTPS-only, version compare, EdDSA presence reported, never installs unverifiable). WinSparkle 0.9.4 EdDSA + SignPath design + appcast template in docs/UPDATES_AND_AI.md; keypair/SignPath approval/CI DLL remain maintainer actions. MD5 not replicated |
 | Crash reporting (opt-in) | todo | Crashpad design; original telemetry explicitly not replicated |
 | Telemetry / hardware fingerprinting | **not replicated by design** | Privacy: off/absent, per blueprint §7 |
 | QQ account / Tencent cloud / DRM key service | **not replicated by design** | Abandoned proprietary services; DRM playback honestly excluded |
@@ -126,11 +126,11 @@ verification happens in CI and on the target PC (see ROADMAP).
 |---|---|---|
 | Modern QQ-Player-like design, custom-painted theme | partial | Qt Widgets + theme tokens; Dark/Light skin variants (View → Theme, persisted `ui/theme`, applied live) done code-complete; fuller QQ-like skinning still partial |
 | Playlist + audio panel + waveform layout | done | Main window docks/splitter |
-| Arabic UI + RTL (precise, error-free) | done | Full Arabic translation of all 232 unique user-visible `tr()` strings (coverage verified by extraction diff), embedded `QTranslator` in `src/ui/arabic_translator.cpp` (no LinguistTools/`.qm` deployment risk in CI); Language menu Auto/English/العربية persisted, applied at startup; RTL mirroring for menus/docks/panels, media controls (transport, seek, volume, dB sliders, EQ band order, waveform timeline) deliberately stay LTR per professional-player convention |
+| Arabic UI + RTL (precise, error-free) | done | Full Arabic translation of all 264 unique user-visible `tr()` strings (coverage verified by extraction diff), embedded `QTranslator` in `src/ui/arabic_translator.cpp` (no LinguistTools/`.qm` deployment risk in CI); Language menu Auto/English/العربية persisted, applied at startup; RTL mirroring for menus/docks/panels, media controls (transport, seek, volume, dB sliders, EQ band order, waveform timeline) deliberately stay LTR per professional-player convention |
 | High-DPI scaling | partial | Qt 6 per-monitor DPI; verification on target PC pending |
 | Keyboard-first navigation | done | Space/arrows/F/M/V/X/Z/L/R/D/S/`[ ]`/PgUp/PgDn |
 | Splash screen / Lottie animation | todo | Original used Skia/Lottie; lightweight equivalent only if it costs nothing at startup |
-| Media library / watch history view | todo | Recent + resume done; library view planned |
+| Media library / watch history view | partial | View → Media library: searchable index over playlist+recent+added folders (recursive cap 5000, core filter CI-tested), double-click plays; no thumbnails yet (see thumbnail provider) |
 | Portable mode (settings beside exe) | partial | `portable.txt` beside exe → settings in `lightplay.ini` beside exe; partial until Windows-verified |
 
 ## Honest summary of this batch
@@ -190,7 +190,13 @@ API key), exciter/reverb optional-off, Arabic 232/232 unique strings
 extraction-diff verified (0 missing). All partial until Windows/CI +
 target-PC verification; live-stream realtime exception stated in UI.
 
-Still todo (largest first): speech→Arabic
-translation + burned-in style learning, signed auto-update,
+Gemini/update/library batch (2026-12-11): speech→Arabic text via
+Gemini (core chunk/prompt/parse/repair/SRT/WAV-resample + appcast/
+library core, 27 cases/521 checks), style few-shot learning,
+check-only signed-update flow, media library, Arabic 264/264 unique
+strings. All partial until real-key/Windows verification.
+
+Still todo (largest first): signed auto-install (WinSparkle keys +
+SignPath), Explorer thumbnail provider, OCR engine,
 None of these are marked done anywhere until
 they are.

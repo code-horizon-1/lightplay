@@ -2,6 +2,8 @@
 #include "lightplay/analysis/realtime.hpp"
 #include "lightplay/net/ytdlp_resolver.hpp"
 #include "lightplay/subtitles/opensubtitles.hpp"
+#include "lightplay/subtitles/gemini_translate.hpp"
+#include "lightplay/net/update_check.hpp"
 #include "lightplay/archive/zip_listing.hpp"
 #include "lightplay/tools/encode_job.hpp"
 #include "lightplay/audio/audio_chain.hpp"
@@ -1083,6 +1085,107 @@ LP_TEST(opensubtitles_moviehash_and_search_url) {
     LP_CHECK(url.find("moviehash=0000000000030d41") != std::string::npos);
     LP_CHECK(url.find("query=My%20Movie%20%26%20Co") != std::string::npos);
     LP_CHECK(subs::searchUrl("", "ar", "").empty());
+}
+
+
+LP_TEST(gemini_chunks_prompt_request_parse_repair_srt) {
+    namespace subs = lightplay::subtitles;
+    auto chunks = subs::planChunks(2700.0);  // 45 min episode
+    LP_CHECK(chunks.size() == 12);
+    LP_CHECK(chunks[0].startSeconds == 0.0 && chunks[0].lengthSeconds == 240.0);
+    LP_CHECK(chunks[1].startSeconds == 235.0);  // 5 s overlap
+    LP_CHECK(chunks.back().startSeconds + chunks.back().lengthSeconds == 2700.0);
+    LP_CHECK(subs::planChunks(0.0).empty());
+    LP_CHECK(subs::planChunks(-5.0).empty());
+    LP_CHECK(subs::validGeminiModel("gemini-3.8-flash"));
+    LP_CHECK(!subs::validGeminiModel("gemini flash;rm"));
+    LP_CHECK(!subs::validGeminiModel("other-model"));
+    LP_CHECK(subs::geminiEndpoint("gemini-3.8-flash").find(":generateContent") != std::string::npos);
+    LP_CHECK(subs::geminiEndpoint("bad model").empty());
+    const std::uint8_t abc[] = {'a','b','c'};
+    LP_CHECK(subs::base64Encode(abc, 3) == "YWJj");
+    LP_CHECK(subs::jsonEscape("a\"b\n") == "a\\\"b\\n");
+    auto style = subs::styleProfileFromExamples(
+        "1\n00:00:01,000 --> 00:00:03,000\n\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd8\xa8\xd9\x83\n\n2\n00:00:04,000 --> 00:00:06,000\n\xd9\x83\xd9\x8a\xd9\x81 \xd8\xa7\xd9\x84\xd8\xad\xd8\xa7\xd9\x84\xd8\x9f\n");
+    LP_CHECK(style.examples == 2);
+    LP_CHECK(style.promptBlock.find("Match this Arabic subtitle style") != std::string::npos);
+    std::string prompt = subs::buildGeminiPrompt(240.0, style);
+    LP_CHECK(prompt.find("JSON array") != std::string::npos);
+    std::uint8_t wav[4] = {1,2,3,4};
+    std::string req = subs::buildGeminiRequestJson(prompt, wav, 4);
+    LP_CHECK(req.find("inlineData") != std::string::npos);
+    LP_CHECK(req.find("audio/wav") != std::string::npos);
+    LP_CHECK(subs::buildGeminiRequestJson(prompt, nullptr, 0).empty());
+    // Fenced JSON, unicode escapes, junk cues, overlap repeats.
+    auto cues = subs::parseCuesJson(
+        "```json\n[{\"start\":1.0,\"end\":3.0,\"source\":\"Hello\",\"arabic\":\"\\u0645\\u0631\\u062d\\u0628\\u0627\"},"
+        "{\"start\":2.5,\"end\":9.0,\"arabic\":\"overlap\"},"
+        "{\"start\":\"bad\",\"arabic\":\"x\"},{\"start\":20,\"arabic\":\"\"}]\n```");
+    LP_CHECK(cues.size() == 2);
+    LP_CHECK(cues[0].arabic.size() == 10);  // 5 Arabic chars x2 bytes
+    auto repaired = subs::repairCues(cues, 238.0, 2700.0, 240.0);
+    LP_CHECK(repaired.size() == 1);  // first is overlap-region repeat
+    LP_CHECK(repaired[0].startSeconds >= 240.0);
+    auto all = subs::repairCues(cues, 0.0, 100.0);
+    LP_CHECK(all.size() == 2);
+    LP_CHECK(all[0].endSeconds + 0.08 <= all[1].startSeconds + 1e-9);
+    LP_CHECK(all[1].endSeconds - all[1].startSeconds <= 7.0);
+    std::string srt = subs::renderSrt(all);
+    LP_CHECK(srt.find("00:00:01,000 -->") != std::string::npos);
+    LP_CHECK(subs::estimatedUploadMegabytes(2700.0) > 100.0);
+    LP_CHECK(subs::estimatedUploadMegabytes(2700.0) < 130.0);
+    LP_CHECK(subs::estimatedUploadMegabytes(0.0) == 0.0);
+}
+
+LP_TEST(gemini_wav_downmix_resample_bounded) {
+    namespace subs = lightplay::subtitles;
+    // 48 kHz stereo PCM16, 0.1 s of constant 0.5 -> 16 kHz mono.
+    const int frames = 4800;
+    std::vector<std::uint8_t> wav(44 + frames * 4, 0);
+    std::memcpy(wav.data(), "RIFF", 4); std::memcpy(wav.data() + 8, "WAVEfmt ", 8);
+    auto put32 = [&](int at, std::uint32_t v){ for (int i = 0; i < 4; ++i) wav[at+i] = std::uint8_t(v >> (8*i)); };
+    auto put16 = [&](int at, std::uint16_t v){ wav[at] = std::uint8_t(v); wav[at+1] = std::uint8_t(v >> 8); };
+    put32(4, 36 + frames * 4); put32(16, 16); put16(20, 1); put16(22, 2);
+    put32(24, 48000); put32(28, 192000); put16(32, 4); put16(34, 16);
+    std::memcpy(wav.data() + 36, "data", 4); put32(40, frames * 4);
+    for (int i = 0; i < frames; ++i) {
+        std::int16_t v = 16384;
+        std::memcpy(wav.data() + 44 + i * 4, &v, 2);
+        std::memcpy(wav.data() + 46 + i * 4, &v, 2);
+    }
+    auto mono = subs::wavToMono16k(wav.data(), wav.size());
+    LP_CHECK(mono.size() == 44 + 1600 * 2);
+    LP_CHECK(std::memcmp(mono.data() + 36, "data", 4) == 0);
+    std::int16_t first = 0; std::memcpy(&first, mono.data() + 44, 2);
+    LP_CHECK(first > 16000 && first < 16800);
+    LP_CHECK(subs::wavToMono16k(wav.data(), 20).empty());
+    LP_CHECK(subs::wavToMono16k(nullptr, 0).empty());
+    wav[0] = 'X';
+    LP_CHECK(subs::wavToMono16k(wav.data(), wav.size()).empty());
+}
+
+LP_TEST(update_appcast_version_and_library_filter) {
+    namespace net = lightplay::net;
+    auto item = net::parseAppcast(
+        "<rss><channel><item><enclosure url=\"https://example.com/LightPlay-0.2.0.exe\" "
+        "sparkle:version=\"0.2.0\" sparkle:edSignature=\"abc123\" length=\"12345\"/></item></channel></rss>");
+    LP_CHECK(item.version == "0.2.0");
+    LP_CHECK(item.edSignature == "abc123");
+    LP_CHECK(item.lengthBytes == 12345);
+    LP_CHECK(net::isUpdateAvailable("0.1.0", item));
+    LP_CHECK(!net::isUpdateAvailable("0.2.0", item));
+    LP_CHECK(net::compareVersions("0.10.0", "0.9.9") > 0);
+    LP_CHECK(net::compareVersions("1.0", "1.0.0") == 0);
+    auto http = net::parseAppcast("<enclosure url=\"http://x/y.exe\" sparkle:version=\"9.9\"/>");
+    LP_CHECK(http.url.empty());  // HTTPS only, never plain HTTP updates
+    LP_CHECK(!net::isUpdateAvailable("0.1.0", http));
+    LP_CHECK(net::parseAppcast("junk").version.empty());
+    LP_CHECK(net::isLibraryMediaPath("C:/Films/Ep1.MKV"));
+    LP_CHECK(!net::isLibraryMediaPath("notes.txt"));
+    auto lib = net::filterLibrary({"b/ep2.mp4", "a/ep1.mkv", "a/readme.txt", "a/ep1.mkv"}, "ep");
+    LP_CHECK(lib.size() == 2);
+    LP_CHECK(lib[0] == "a/ep1.mkv");
+    LP_CHECK(net::filterLibrary({"x.mp4"}, "nomatch").empty());
 }
 
 

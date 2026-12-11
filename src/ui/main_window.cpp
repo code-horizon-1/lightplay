@@ -8,6 +8,8 @@
 #include "lightplay/tools/encode_job.hpp"
 #include "lightplay/net/ytdlp_resolver.hpp"
 #include "lightplay/subtitles/opensubtitles.hpp"
+#include "lightplay/subtitles/gemini_translate.hpp"
+#include "lightplay/net/update_check.hpp"
 
 #include <QAction>
 #include <QActionGroup>
@@ -16,7 +18,10 @@
 #include <QDataStream>
 #include <QDateTime>
 #include <QDir>
+#include <QDesktopServices>
+#include <QDialog>
 #include <QDirIterator>
+#include <QEventLoop>
 #include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -332,6 +337,12 @@ MainWindow::~MainWindow() {
     }
     if (encodeThread_ != nullptr && encodeThread_->isRunning()) {
         encodeThread_->wait();
+    }
+    if (geminiCancel_ != nullptr) {
+        geminiCancel_->store(true);
+    }
+    if (geminiThread_ != nullptr && geminiThread_->isRunning()) {
+        geminiThread_->wait();
     }
 }
 
@@ -764,6 +775,14 @@ void MainWindow::buildMenus() {
         subtitleMenu->addAction(tr("Search subtitles online..."));
     connect(onlineSubsAction, &QAction::triggered, this,
             [this] { searchOnlineSubtitles(); });
+    QAction* geminiAction = subtitleMenu->addAction(
+        tr("Translate speech to Arabic subtitles (Gemini)..."));
+    connect(geminiAction, &QAction::triggered, this,
+            [this] { translateSpeechToArabic(); });
+    QAction* styleAction = subtitleMenu->addAction(
+        tr("Learn subtitle style from OCR/SRT file..."));
+    connect(styleAction, &QAction::triggered, this,
+            [this] { learnSubtitleStyle(); });
     subtitleMenu->addSeparator();
     QAction* subDelayPlus = subtitleMenu->addAction(tr("Subtitle delay +0.1 s"));
     subDelayPlus->setShortcut(Qt::Key_X);
@@ -1156,6 +1175,15 @@ void MainWindow::buildMenus() {
             QSettings().setValue(QStringLiteral("ui/theme"), code);
         });
     }
+
+    QAction* libraryAction = viewMenu->addAction(tr("Media library..."));
+    connect(libraryAction, &QAction::triggered, this,
+            [this] { showMediaLibrary(); });
+
+    QMenu* helpMenu = menuBar()->addMenu(tr("&Help"));
+    QAction* updateAction = helpMenu->addAction(tr("Check for updates..."));
+    connect(updateAction, &QAction::triggered, this,
+            [this] { checkForUpdates(); });
 
     rebuildTrackMenus();
     rebuildRecentMenu();
@@ -2761,6 +2789,416 @@ void MainWindow::searchOnlineSubtitles() {
                             });
                 });
     });
+}
+
+void MainWindow::learnSubtitleStyle() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Learn subtitle style"), QString(),
+        tr("Subtitle style examples (*.srt *.txt);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        showAlert(QMessageBox::Warning,
+                  tr("Could not read the style example file."));
+        return;
+    }
+    // Bounded: style examples are few-shot text, never a whole library.
+    const QByteArray data = file.read(256 * 1024);
+    const auto profile = subtitles::styleProfileFromExamples(
+        std::string_view(data.constData(),
+                         static_cast<std::size_t>(data.size())));
+    if (profile.examples == 0) {
+        showAlert(QMessageBox::Warning,
+                  tr("No subtitle lines found in that file."));
+        return;
+    }
+    QSettings().setValue(QStringLiteral("subtitles/styleExamples"),
+                         QString::fromUtf8(data));
+    showStatus(tr("Subtitle style learned from %1 example lines")
+                   .arg(static_cast<qulonglong>(profile.examples)));
+}
+
+void MainWindow::translateSpeechToArabic() {
+    ensurePlayerInitialised();
+    if (!playerInitialised_ || currentPath_.isEmpty() || isUrl(currentPath_)) {
+        showAlert(QMessageBox::Information,
+                  tr("Open a local video file first, then translate its speech to Arabic subtitles."));
+        return;
+    }
+    if (geminiThread_ != nullptr) {
+        showStatus(tr("Arabic subtitle translation is already running"));
+        return;
+    }
+    const double duration = player_.durationSeconds();
+    if (!(duration > 0.0)) {
+        showAlert(QMessageBox::Information,
+                  tr("Translation needs a file with known duration."));
+        return;
+    }
+    QSettings settings;
+    QString apiKey =
+        settings.value(QStringLiteral("subtitles/geminiApiKey")).toString();
+    if (apiKey.isEmpty()) {
+        bool ok = false;
+        apiKey = QInputDialog::getText(
+            this, tr("Gemini API key"),
+            tr("Paste your Google AI Studio Gemini API key. It is stored only in LightPlay settings and sent only to Google."),
+            QLineEdit::Password, QString(), &ok);
+        if (!ok || apiKey.trimmed().isEmpty()) {
+            return;
+        }
+        apiKey = apiKey.trimmed();
+        settings.setValue(QStringLiteral("subtitles/geminiApiKey"), apiKey);
+    }
+    QString model = settings
+                        .value(QStringLiteral("subtitles/geminiModel"),
+                               QString::fromLatin1(
+                                   subtitles::kGeminiDefaultModel.data(),
+                                   static_cast<int>(
+                                       subtitles::kGeminiDefaultModel.size())))
+                        .toString();
+    if (!subtitles::validGeminiModel(model.toStdString())) {
+        model = QString::fromLatin1(
+            subtitles::kGeminiDefaultModel.data(),
+            static_cast<int>(subtitles::kGeminiDefaultModel.size()));
+    }
+    const double uploadMb = subtitles::estimatedUploadMegabytes(duration);
+    const auto answer = QMessageBox::question(
+        this, tr("Translate speech to Arabic subtitles"),
+        tr("Send this file's audio (16 kHz mono, about %1 MB upload) to Google Gemini and create Arabic text subtitles? This uses your Gemini quota.")
+            .arg(uploadMb, 0, 'f', 1));
+    if (answer != QMessageBox::Yes) {
+        return;
+    }
+    const QString styleText =
+        settings.value(QStringLiteral("subtitles/styleExamples")).toString();
+    const QString path = currentPath_;
+    const QString outputPath =
+        QFileInfo(path).absolutePath() + QStringLiteral("/") +
+        QFileInfo(path).completeBaseName() + QStringLiteral(".ar.srt");
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    geminiCancel_ = cancel;
+    // All user-visible strings are translated here on the UI thread;
+    // the worker only formats numbers into them.
+    const QString progressText =
+        tr("Translating speech to Arabic subtitles... %1%");
+    const QString doneText = tr("Arabic subtitles saved and loaded: %1");
+    const QString failedText = tr("Gemini translation failed: %1");
+    const QString cancelledText = tr("Arabic subtitle translation cancelled");
+    showStatus(progressText.arg(0));
+    geminiThread_ = QThread::create(
+        [this, path, outputPath, duration, apiKey, model, styleText, cancel,
+         progressText, doneText, failedText, cancelledText] {
+            QString error;
+            std::vector<subtitles::SubtitleCue> allCues;
+            const auto style = subtitles::styleProfileFromExamples(
+                styleText.toStdString());
+            const auto chunks = subtitles::planChunks(duration);
+            QNetworkAccessManager network;
+            for (std::size_t ci = 0; ci < chunks.size() && error.isEmpty();
+                 ++ci) {
+                if (cancel->load()) {
+                    error = cancelledText;
+                    break;
+                }
+                // Decode this chunk in 60 s sub-segments (bounded temp
+                // disk), downmix/resample each to 16 kHz mono, append.
+                std::vector<std::uint8_t> pcm;
+                const double chunkStart = chunks[ci].startSeconds;
+                const double chunkLen = chunks[ci].lengthSeconds;
+                for (double sub = 0.0; sub < chunkLen && error.isEmpty();
+                     sub += 60.0) {
+                    if (cancel->load()) {
+                        error = cancelledText;
+                        break;
+                    }
+                    const QString wavPath =
+                        QDir::tempPath() + QStringLiteral("/lightplay-gemini-") +
+                        QUuid::createUuid().toString(QUuid::WithoutBraces) +
+                        QStringLiteral(".wav");
+                    QString dumpError;
+                    const bool dumped = player_.dumpAudioSegmentToWav(
+                        path, chunkStart + sub,
+                        std::min(60.0, chunkLen - sub), 0, wavPath,
+                        cancel.get(), &dumpError);
+                    QByteArray wavBytes;
+                    if (dumped) {
+                        QFile wavFile(wavPath);
+                        if (wavFile.open(QIODevice::ReadOnly)) {
+                            wavBytes = wavFile.readAll();
+                        }
+                    }
+                    QFile::remove(wavPath);
+                    if (!dumped || wavBytes.isEmpty()) {
+                        error = dumpError.isEmpty()
+                                    ? QStringLiteral("audio decode")
+                                    : dumpError;
+                        break;
+                    }
+                    auto mono = subtitles::wavToMono16k(
+                        reinterpret_cast<const std::uint8_t*>(
+                            wavBytes.constData()),
+                        static_cast<std::size_t>(wavBytes.size()));
+                    if (mono.size() <= 44) {
+                        error = QStringLiteral("audio convert");
+                        break;
+                    }
+                    pcm.insert(pcm.end(), mono.begin() + 44, mono.end());
+                }
+                if (!error.isEmpty()) {
+                    break;
+                }
+                // Wrap accumulated PCM in a 16 kHz mono WAV header.
+                std::vector<std::uint8_t> wav(44 + pcm.size());
+                auto put32 = [&wav](std::size_t at, std::uint32_t v) {
+                    for (int i = 0; i < 4; ++i)
+                        wav[at + i] = std::uint8_t(v >> (8 * i));
+                };
+                auto put16 = [&wav](std::size_t at, std::uint16_t v) {
+                    wav[at] = std::uint8_t(v);
+                    wav[at + 1] = std::uint8_t(v >> 8);
+                };
+                std::memcpy(wav.data(), "RIFF", 4);
+                put32(4, static_cast<std::uint32_t>(36 + pcm.size()));
+                std::memcpy(wav.data() + 8, "WAVEfmt ", 8);
+                put32(16, 16); put16(20, 1); put16(22, 1);
+                put32(24, 16000); put32(28, 32000); put16(32, 2);
+                put16(34, 16);
+                std::memcpy(wav.data() + 36, "data", 4);
+                put32(40, static_cast<std::uint32_t>(pcm.size()));
+                std::memcpy(wav.data() + 44, pcm.data(), pcm.size());
+                const std::string prompt =
+                    subtitles::buildGeminiPrompt(chunkLen, style);
+                const std::string body = subtitles::buildGeminiRequestJson(
+                    prompt, wav.data(), wav.size());
+                QNetworkRequest request{QUrl(QString::fromStdString(
+                    subtitles::geminiEndpoint(model.toStdString())))};
+                request.setRawHeader("x-goog-api-key", apiKey.toUtf8());
+                request.setHeader(QNetworkRequest::ContentTypeHeader,
+                                  QStringLiteral("application/json"));
+                request.setTransferTimeout(300000);
+                QNetworkReply* reply = network.post(
+                    request, QByteArray(body.data(),
+                                        static_cast<int>(body.size())));
+                QEventLoop loop;
+                QTimer cancelTimer;
+                cancelTimer.setInterval(250);
+                QObject::connect(&cancelTimer, &QTimer::timeout, &loop,
+                                 [cancel, reply] {
+                                     if (cancel->load()) {
+                                         reply->abort();
+                                     }
+                                 });
+                QObject::connect(reply, &QNetworkReply::finished, &loop,
+                                 &QEventLoop::quit);
+                cancelTimer.start();
+                loop.exec();
+                cancelTimer.stop();
+                const QByteArray response = reply->readAll();
+                const QNetworkReply::NetworkError netError = reply->error();
+                const QString netErrorText = reply->errorString();
+                reply->deleteLater();
+                if (cancel->load()) {
+                    error = cancelledText;
+                    break;
+                }
+                if (netError != QNetworkReply::NoError) {
+                    error = netErrorText;
+                    break;
+                }
+                // Extract model text from generateContent response.
+                QString modelText;
+                const QJsonDocument doc = QJsonDocument::fromJson(response);
+                const QJsonArray candidates =
+                    doc.object().value("candidates").toArray();
+                if (!candidates.isEmpty()) {
+                    const QJsonArray parts = candidates.first()
+                                                 .toObject()
+                                                 .value("content")
+                                                 .toObject()
+                                                 .value("parts")
+                                                 .toArray();
+                    for (const QJsonValue& part : parts) {
+                        modelText +=
+                            part.toObject().value("text").toString();
+                    }
+                }
+                if (modelText.isEmpty()) {
+                    error = QStringLiteral("empty Gemini response");
+                    break;
+                }
+                auto cues = subtitles::parseCuesJson(modelText.toStdString());
+                const double keepFrom =
+                    ci == 0 ? 0.0
+                            : chunkStart +
+                                  subtitles::kGeminiChunkOverlapSeconds;
+                auto repaired = subtitles::repairCues(cues, chunkStart,
+                                                      duration, keepFrom);
+                allCues.insert(allCues.end(), repaired.begin(),
+                               repaired.end());
+                const int percent = static_cast<int>(
+                    (ci + 1) * 100 / std::max<std::size_t>(chunks.size(), 1));
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, progressText, percent] {
+                        showStatus(progressText.arg(percent));
+                    },
+                    Qt::QueuedConnection);
+            }
+            QString savedPath;
+            if (error.isEmpty()) {
+                if (allCues.empty()) {
+                    error = QStringLiteral("no speech found");
+                } else {
+                    QFile out(outputPath);
+                    const std::string srt = subtitles::renderSrt(allCues);
+                    if (out.open(QIODevice::WriteOnly) &&
+                        out.write(srt.data(),
+                                  static_cast<qint64>(srt.size())) >= 0) {
+                        savedPath = outputPath;
+                    } else {
+                        error = outputPath;
+                    }
+                }
+            }
+            QMetaObject::invokeMethod(
+                this,
+                [this, savedPath, error, doneText, failedText] {
+                    if (geminiThread_ != nullptr) {
+                        geminiThread_->wait();
+                        geminiThread_->deleteLater();
+                        geminiThread_ = nullptr;
+                        geminiCancel_.reset();
+                    }
+                    if (!savedPath.isEmpty()) {
+                        ensurePlayerInitialised();
+                        player_.addSubtitleFile(savedPath);
+                        subtitleVisibleAction_->setChecked(true);
+                        showStatus(doneText.arg(savedPath));
+                    } else {
+                        showAlert(QMessageBox::Warning,
+                                  failedText.arg(error));
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+    geminiThread_->start();
+}
+
+void MainWindow::checkForUpdates() {
+    // Check-only until WinSparkle EdDSA keys + SignPath approval exist
+    // (docs/UPDATES_AND_AI.md): never download/run an unverifiable
+    // installer. Explicit action only, no background checks.
+    const QString appcastUrl =
+        QSettings()
+            .value(QStringLiteral("updates/appcastUrl"),
+                   QStringLiteral(
+                       "https://github.com/code-horizon-1/lightplay/releases/latest/download/appcast.xml"))
+            .toString();
+    if (network_ == nullptr) {
+        network_ = new QNetworkAccessManager(this);
+    }
+    showStatus(tr("Checking for updates..."));
+    QNetworkRequest request{QUrl(appcastUrl)};
+    request.setTransferTimeout(30000);
+    QNetworkReply* reply = network_->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError) {
+            showAlert(QMessageBox::Information,
+                      tr("No update feed is published yet, or the check failed: %1")
+                          .arg(reply->errorString()));
+            return;
+        }
+        const QByteArray xml = reply->readAll();
+        const auto item = net::parseAppcast(std::string_view(
+            xml.constData(), static_cast<std::size_t>(xml.size())));
+        const QString current = QStringLiteral("0.1.0");
+        if (!net::isUpdateAvailable(current.toStdString(), item)) {
+            showAlert(QMessageBox::Information,
+                      tr("LightPlay %1 is up to date.").arg(current));
+            return;
+        }
+        const QString signatureNote =
+            item.edSignature.empty()
+                ? tr("This update has no EdDSA signature in the feed, so LightPlay will not install it automatically.")
+                : tr("This update carries an EdDSA signature; signed auto-install arrives with the WinSparkle integration.");
+        const auto answer = QMessageBox::question(
+            this, tr("Update available"),
+            tr("LightPlay %1 is available. %2\nOpen the download page?")
+                .arg(QString::fromStdString(item.version), signatureNote));
+        if (answer == QMessageBox::Yes) {
+            QDesktopServices::openUrl(
+                QUrl(QString::fromStdString(item.url)));
+        }
+    });
+}
+
+void MainWindow::showMediaLibrary() {
+    auto* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(tr("Media library"));
+    dialog->resize(720, 480);
+    auto* layout = new QVBoxLayout(dialog);
+    auto* search = new QLineEdit(dialog);
+    search->setPlaceholderText(tr("Search media..."));
+    auto* list = new QListWidget(dialog);
+    auto* addFolder = new QPushButton(tr("Add folder..."), dialog);
+    layout->addWidget(search);
+    layout->addWidget(list);
+    layout->addWidget(addFolder);
+    auto paths = std::make_shared<QStringList>();
+    for (const QString& p : playlist_) {
+        if (!isUrl(p)) paths->append(p);
+    }
+    for (const QString& p : recentFiles_) {
+        if (!isUrl(p)) paths->append(p);
+    }
+    auto refresh = [list, paths, search] {
+        std::vector<std::string> all;
+        for (const QString& p : *paths) all.push_back(p.toStdString());
+        const auto filtered =
+            net::filterLibrary(all, search->text().toStdString());
+        list->clear();
+        for (const std::string& p : filtered) {
+            auto* item = new QListWidgetItem(
+                QFileInfo(QString::fromStdString(p)).fileName(), list);
+            item->setData(Qt::UserRole, QString::fromStdString(p));
+            item->setToolTip(QString::fromStdString(p));
+        }
+    };
+    refresh();
+    connect(search, &QLineEdit::textChanged, dialog,
+            [refresh](const QString&) { refresh(); });
+    connect(addFolder, &QPushButton::clicked, dialog,
+            [this, dialog, paths, refresh] {
+                const QString folder = QFileDialog::getExistingDirectory(
+                    dialog, tr("Add folder to media library"));
+                if (folder.isEmpty()) {
+                    return;
+                }
+                QDirIterator it(folder, QDir::Files,
+                                QDirIterator::Subdirectories);
+                int added = 0;
+                while (it.hasNext() && added < 5000) {
+                    const QString p = it.next();
+                    if (net::isLibraryMediaPath(p.toStdString())) {
+                        paths->append(p);
+                        ++added;
+                    }
+                }
+                refresh();
+            });
+    connect(list, &QListWidget::itemDoubleClicked, dialog,
+            [this, dialog](QListWidgetItem* item) {
+                const QString p =
+                    item->data(Qt::UserRole).toString();
+                dialog->close();
+                openFile(p);
+            });
+    dialog->show();
 }
 
 } // namespace lightplay::ui

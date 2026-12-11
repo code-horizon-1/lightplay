@@ -19,11 +19,11 @@ place; new files are added only when a feature genuinely needs one.
 | Subtitles incl. dual, delay, styling (optional/off) | libmpv/libass via `MpvPlayer` | 1–2 | Tracks/dual/delay/visibility/size + styling UI (colour/outline/position/bold/font/ASS-override) done; online search wired (OpenSubtitles, user's own API key) |
 | Tools: transcode / merge / trim / GIF | core `tools/encode_job` + second libmpv handle | 2 | Wired 2026-12-11: MP4/MKV/WebM/MP3/GIF/copy-trim/merge, progress+cancel, Arabic 216/216; Windows verification pending |
 | Web player servers in-program | yt-dlp resolver tier + direct HLS/DASH | 2 | Wired 2026-12-11: yt-dlp 2026.12.06 pinned+SHA-256, download-on-first-use only, 1080p cap, JS-runtime detection; DRM honestly excluded |
-| Arabic UI + RTL | `src/ui/arabic_translator.*`, Language menu | 1 | Done 2026-12-11: 232/232 unique strings, embedded translator, media controls stay LTR by design |
-| Speech → Arabic text translation (API) | Gemini client, chunking, timing repair | 3 | Designed |
-| Learn burned-in subtitle style | OCR extraction + few-shot style/glossary | 3 | Designed |
+| Arabic UI + RTL | `src/ui/arabic_translator.*`, Language menu | 1 | Done 2026-12-11: 264/264 unique strings, embedded translator, media controls stay LTR by design |
+| Speech → Arabic text translation (API) | Gemini client, chunking, timing repair | 3 | Wired 2026-12-11 (core+UI, user key, .ar.srt); real-key Windows verification pending |
+| Learn burned-in subtitle style | OCR extraction + few-shot style/glossary | 3 | Few-shot from OCR/SRT file wired; OCR engine download-on-first-use design only |
 | Shell: associations, context menu, protocol | `packaging/lightplay.iss` | 2 | Script written (30 ext, Default Apps UX, no hash hacking); ISCC CI build todo |
-| Installer + updates, no resident process | Inno Setup per-user + WinSparkle | 2 | Portable ZIP in CI; per-user .iss written; signed update todo |
+| Installer + updates, no resident process | Inno Setup per-user + WinSparkle | 2 | Portable ZIP in CI; .iss written; check-only update flow wired, WinSparkle EdDSA + SignPath pending maintainer keys/approval |
 | Code signing | SignPath (OSS) | 2 | Repo is public OSS |
 | Provable in-chain ceiling | fork-mpv native filter hosting core | 4 | Only if demanded |
 
