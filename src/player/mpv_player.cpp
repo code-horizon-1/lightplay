@@ -520,6 +520,116 @@ void MpvPlayer::setSubtitleAssOverride(bool force) {
                       force ? QStringLiteral("force") : QStringLiteral("no"));
 }
 
+void MpvPlayer::setSubtitleCodepage(const QString& codepage) {
+    setPropertyString("sub-codepage",
+                      codepage.isEmpty() ? QStringLiteral("auto") : codepage);
+}
+
+void MpvPlayer::setHttpProxy(const QString& proxyUrl) {
+    setPropertyString("http-proxy", proxyUrl);
+}
+
+bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
+                                      double lengthSeconds, int audioTrackId,
+                                      const QString& wavPath,
+                                      const std::atomic<bool>* cancelFlag,
+                                      QString* errorOut) {
+#ifdef LIGHTPLAY_WITH_LIBMPV
+    if (fnCreate == nullptr) {
+        if (errorOut != nullptr) {
+            *errorOut = tr("Player is not initialised.");
+        }
+        return false;
+    }
+    mpv_handle* scan = fnCreate();
+    if (scan == nullptr) {
+        if (errorOut != nullptr) {
+            *errorOut = tr("mpv_create failed.");
+        }
+        return false;
+    }
+    const auto setOpt = [scan](const char* name, const QByteArray& value) {
+        fnSetOptionString(scan, name, value.constData());
+    };
+    // Decode-only handle: no video decode at all (vid=no is the big CPU
+    // saving), no subtitles/scripts/osc, no cache (local file, minimal
+    // RAM/internet), untimed so ao=pcm runs at decode speed.
+    setOpt("vid", "no");
+    setOpt("vo", "null");
+    setOpt("ao", "pcm");
+    setOpt("ao-pcm-file", wavPath.toUtf8());
+    setOpt("ao-pcm-waveheader", "yes");
+    setOpt("ao-pcm-append", "no");
+    setOpt("untimed", "yes");
+    // Normalise analysis format: any source (5.1, 44.1 kHz, ...) is
+    // downmixed/resampled by mpv to 48 kHz stereo for the scan only;
+    // playback keeps the original layout. Peak detection on the
+    // downmix is conservative for dialogue-centred screams, and the
+    // in-chain ceiling limiter remains the final guarantee.
+    setOpt("audio-channels", "stereo");
+    setOpt("audio-samplerate", "48000");
+    setOpt("sub", "no");
+    setOpt("osc", "no");
+    setOpt("load-scripts", "no");
+    setOpt("input-default-bindings", "no");
+    setOpt("ytdl", "no");  // local files only; never pull the network here
+    setOpt("cache", "no");
+    setOpt("hr-seek", "yes");
+    setOpt("start", QByteArray::number(startSeconds, 'f', 3));
+    if (lengthSeconds > 0.0) {
+        setOpt("end", QByteArray::number(startSeconds + lengthSeconds, 'f', 3));
+    }
+    if (audioTrackId > 0) {
+        setOpt("aid", QByteArray::number(audioTrackId));
+    }
+    bool ok = fnInitialize(scan) >= 0;
+    if (ok) {
+        const QByteArray utf8 = path.toUtf8();
+        const char* args[] = {"loadfile", utf8.constData(), nullptr};
+        ok = fnCommand(scan, args) >= 0;
+    }
+    bool sawEof = false;
+    bool sawError = false;
+    while (ok && !sawEof && !sawError) {
+        if (cancelFlag != nullptr && cancelFlag->load()) {
+            break;
+        }
+        MpvEvent* event = fnWaitEvent(scan, 0.25);
+        if (event == nullptr || event->eventId == 0) {
+            continue;
+        }
+        if (event->eventId == kMpvEventEndFile) {
+            const auto* endFile =
+                static_cast<const MpvEventEndFile*>(event->data);
+            if (endFile != nullptr && endFile->reason == 0) {
+                sawEof = true;
+            } else {
+                sawError = true;
+            }
+        }
+    }
+    fnTerminateDestroy(scan);
+    if (!ok || sawError) {
+        if (errorOut != nullptr) {
+            *errorOut = tr("Audio scan failed for: %1").arg(path);
+        }
+        return false;
+    }
+    return sawEof;
+#else
+    Q_UNUSED(path);
+    Q_UNUSED(startSeconds);
+    Q_UNUSED(lengthSeconds);
+    Q_UNUSED(audioTrackId);
+    Q_UNUSED(wavPath);
+    Q_UNUSED(cancelFlag);
+    if (errorOut != nullptr) {
+        *errorOut = tr("This build was compiled without libmpv support.");
+    }
+    return false;
+#endif
+}
+
 void MpvPlayer::setVideoFlip(bool horizontal, bool vertical) {
     if (handle_ == nullptr) {
         return;  // state stays unset; applyVideoFlip retries after init
