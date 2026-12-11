@@ -29,6 +29,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -37,6 +38,7 @@
 #include <limits>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -264,7 +266,7 @@ LP_TEST(round2_downmix_loudness_gaincurve_boundaries) {
         LP_CHECK(allFinite(buf));
     }
     LP_CHECK(std::isfinite(audio::programmeLoudnessDb({}, kNaN)));
-    LP_CHECK(std::isfinite(audio::programmeLoudnessDb({kNaN, float(kInf), -20}, 1e9)));
+    LP_CHECK(std::isfinite(audio::programmeLoudnessDb({float(kNaN), float(kInf), -20.0f}, 1e9)));
     LP_CHECK(std::isfinite(audio::programmeLoudnessDb({-20, -10}, -50)));
     for (double sr : {0.0, -48000.0, kNaN, kInf, 1e15}) {
         audio::LevellingConfig cfg; cfg.sampleRateHz = sr;
@@ -583,7 +585,7 @@ LP_TEST(round2_zip_every_truncation_and_mutation) {
         blob += name; blob.append(10, 'x');
     }
     const auto cdStart = std::uint32_t(blob.size());
-    for (int i = 0; i < 3; ++i) {
+    for (std::size_t i = 0; i < 3; ++i) {
         put32(0x02014b50); put16(20); put16(20); put16(0x800); put16(0);
         put16(0); put16(0); put32(0); put32(10); put32(10);
         put16(std::uint16_t(std::string(names[i]).size()));

@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -255,8 +256,10 @@ LP_TEST(security_appcast_downgrade_and_mitm) {
         LP_CHECK(it.lengthBytes >= 0);
     }
     LP_CHECK(net::compareVersions("0.10.0", "0.9.9") > 0);
-    LP_CHECK(net::compareVersions("99999999999999999999.0", "1.0") != 0 ||
-             true);  // must not throw/crash on overflow text
+    // Must not throw/crash on overflow text; contract returns -1/0/1.
+    const int overflowCmp =
+        net::compareVersions("99999999999999999999.0", "1.0");
+    LP_CHECK(overflowCmp >= -1 && overflowCmp <= 1);
 }
 
 LP_TEST(security_ytdlp_sha_and_classification) {
@@ -370,8 +373,8 @@ LP_TEST(resource_cache_budgets_and_lru) {
     for (std::size_t i = evict; i < sizes.size(); ++i) kept += sizes[i];
     LP_CHECK(kept <= kDiskCacheTotalBytes);
     LP_CHECK(lruEvictCount(nullptr, 0, kDiskCacheTotalBytes, 32) == 0);
-    std::vector<std::uint64_t> small(3, 1024);
-    LP_CHECK(lruEvictCount(small.data(), 3, kDiskCacheTotalBytes, 32) == 0);
+    std::vector<std::uint64_t> smallSizes(3, 1024);
+    LP_CHECK(lruEvictCount(smallSizes.data(), 3, kDiskCacheTotalBytes, 32) == 0);
     // Polling intelligence: minimised << paused < playing.
     static_assert(kPollMinimisedMs >= 5 * kPollPausedMs);
     static_assert(kPollPausedMs >= 4 * kPollPlayingMs);

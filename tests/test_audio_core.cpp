@@ -815,24 +815,24 @@ LP_TEST(harsh_channels_and_sample_rates) {
 LP_TEST(harsh_memory_budget_model) {
     // Hard RAM budgets, deterministic (no RSS sampling in CI): the data
     // structures that scale with file length for a 2-hour film.
-    const double filmSeconds = 7200.0;
-    const std::size_t gainCurveBytes =
+    constexpr double filmSeconds = 7200.0;
+    constexpr std::size_t gainCurveBytes =
         static_cast<std::size_t>(filmSeconds * 100.0) * sizeof(float);
-    const std::size_t eventBinBytes =
+    constexpr std::size_t eventBinBytes =
         static_cast<std::size_t>(filmSeconds * 1000.0) * sizeof(float);
-    const std::size_t peakBytes =
+    constexpr std::size_t peakBytes =
         static_cast<std::size_t>(filmSeconds * 50.0) * 6;  // serialised
     std::printf("  [membudget] 2h film: gainCurve=%.2fMB eventBins=%.2fMB "
                 "waveform=%.2fMB\n",
                 gainCurveBytes / 1048576.0, eventBinBytes / 1048576.0,
                 peakBytes / 1048576.0);
-    LP_CHECK(gainCurveBytes < 4u * 1024u * 1024u);
-    LP_CHECK(eventBinBytes < 32u * 1024u * 1024u);
-    LP_CHECK(peakBytes < 4u * 1024u * 1024u);
+    static_assert(gainCurveBytes < 4u * 1024u * 1024u);
+    static_assert(eventBinBytes < 32u * 1024u * 1024u);
+    static_assert(peakBytes < 4u * 1024u * 1024u);
     // Whole-file float PCM would be ~2.8 GB for 2 h stereo: pre-analysis
     // MUST stream in chunks (documented budget gate in docs/ROADMAP.md).
-    const double wholeFileGb = filmSeconds * kSampleRate * 2 * 4 / 1e9;
-    LP_CHECK(wholeFileGb > 2.0);
+    constexpr double wholeFileGb = filmSeconds * kSampleRate * 2 * 4 / 1e9;
+    static_assert(wholeFileGb > 2.0);
 }
 
 LP_TEST(harsh_performance_realtime_factor) {
@@ -1145,8 +1145,8 @@ LP_TEST(gemini_wav_downmix_resample_bounded) {
     const int frames = 4800;
     std::vector<std::uint8_t> wav(44 + frames * 4, 0);
     std::memcpy(wav.data(), "RIFF", 4); std::memcpy(wav.data() + 8, "WAVEfmt ", 8);
-    auto put32 = [&](int at, std::uint32_t v){ for (int i = 0; i < 4; ++i) wav[at+i] = std::uint8_t(v >> (8*i)); };
-    auto put16 = [&](int at, std::uint16_t v){ wav[at] = std::uint8_t(v); wav[at+1] = std::uint8_t(v >> 8); };
+    auto put32 = [&](std::size_t at, std::uint32_t v){ for (int i = 0; i < 4; ++i) wav[at+std::size_t(i)] = std::uint8_t(v >> (8*i)); };
+    auto put16 = [&](std::size_t at, std::uint16_t v){ wav[at] = std::uint8_t(v); wav[at+1] = std::uint8_t(v >> 8); };
     put32(4, 36 + frames * 4); put32(16, 16); put16(20, 1); put16(22, 2);
     put32(24, 48000); put32(28, 192000); put16(32, 4); put16(34, 16);
     std::memcpy(wav.data() + 36, "data", 4); put32(40, frames * 4);

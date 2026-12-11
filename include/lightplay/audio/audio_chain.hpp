@@ -5,6 +5,7 @@
 #include "lightplay/audio/loudness.hpp"
 
 #include <cstddef>
+#include <utility>
 
 namespace lightplay::audio {
 
