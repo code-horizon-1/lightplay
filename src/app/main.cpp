@@ -1,3 +1,4 @@
+#include "ui/arabic_translator.hpp"
 #include "ui/main_window.hpp"
 #include "ui/theme.hpp"
 
@@ -6,7 +7,6 @@
 #include <QCommandLineParser>
 #include <QLocalServer>
 #include <QLocalSocket>
-#include <QLocale>
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
@@ -14,11 +14,17 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationVersion(QStringLiteral("0.1.0"));
     QApplication::setOrganizationName(QStringLiteral("LightPlay"));
 
-    // Arabic (and other RTL locales) get a mirrored layout automatically;
-    // all strings go through tr() so translations can be added as .qm files.
-    if (QLocale().textDirection() == Qt::RightToLeft) {
-        QApplication::setLayoutDirection(Qt::RightToLeft);
+    // Language: Arabic (embedded translation, full RTL mirroring) when
+    // the system locale is Arabic or the user picked it in the Language
+    // menu; English otherwise. Installed before any window is built so
+    // every tr() string and the layout direction agree from the start.
+    if (lightplay::ui::arabicUiSelected()) {
+        auto* translator = new lightplay::ui::ArabicTranslator(&app);
+        QApplication::installTranslator(translator);
     }
+    QApplication::setLayoutDirection(
+        lightplay::ui::rtlLayoutSelected() ? Qt::RightToLeft
+                                           : Qt::LeftToRight);
     QApplication::setPalette(lightplay::ui::makePalette(lightplay::ui::theme()));
 
     QCommandLineParser parser;
