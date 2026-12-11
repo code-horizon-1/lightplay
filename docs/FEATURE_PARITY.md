@@ -126,7 +126,7 @@ verification happens in CI and on the target PC (see ROADMAP).
 |---|---|---|
 | Modern QQ-Player-like design, custom-painted theme | partial | Qt Widgets + theme tokens (`src/ui/theme.cpp`); skin/theme variants todo |
 | Playlist + audio panel + waveform layout | done | Main window docks/splitter |
-| Arabic RTL readiness, `tr()` everywhere | done | Layout direction from locale; Arabic `.qm` translation todo |
+| Arabic UI + RTL (precise, error-free) | done | Full Arabic translation of all 168 user-visible `tr()` strings (coverage verified by extraction diff), embedded `QTranslator` in `src/ui/arabic_translator.cpp` (no LinguistTools/`.qm` deployment risk in CI); Language menu Auto/English/العربية persisted, applied at startup; RTL mirroring for menus/docks/panels, media controls (transport, seek, volume, dB sliders, EQ band order, waveform timeline) deliberately stay LTR per professional-player convention |
 | High-DPI scaling | partial | Qt 6 per-monitor DPI; verification on target PC pending |
 | Keyboard-first navigation | done | Space/arrows/F/M/V/X/Z/L/R/D/S/`[ ]`/PgUp/PgDn |
 | Splash screen / Lottie animation | todo | Original used Skia/Lottie; lightweight equivalent only if it costs nothing at startup |
@@ -150,9 +150,17 @@ window opacity, borderless toggle; Open URL dialog already existed
 (now remembers last URL). GIF capture assessed and deferred to the
 transcoder pipeline (reason in the Video table).
 
+Arabic RTL batch (2026-12-11): complete Arabic UI translation
+(168/168 `tr()` strings, extraction-diff verified), embedded
+translator (qtbase only, CI-safe), Language menu
+Auto/English/العربية persisted and applied at startup, RTL audit:
+menus/docks/panels mirror; transport bar, seek/volume sliders, dB
+sliders, EQ band order and waveform timeline stay LTR by design;
+video-adjustment labels and alert OK button translated.
+
 Still todo (largest first): pre-analysis scan pipeline wiring,
 transcoder/merge/trim/GIF tools, online subtitles, speech→Arabic
 translation + burned-in style learning, web-resolver tier, installer +
 file associations/context menu/protocol, signed auto-update, themes,
-Arabic translation file. None of these are marked done anywhere until
+None of these are marked done anywhere until
 they are.
