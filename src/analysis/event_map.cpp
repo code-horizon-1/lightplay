@@ -31,8 +31,10 @@ EventMap analyseEvents(const float* interleaved, std::size_t frames,
         double peak = 0.0;
         for (std::size_t f = begin; f < end; ++f) {
             for (std::size_t ch = 0; ch < config.channels; ++ch) {
-                peak = std::max(peak, static_cast<double>(
-                                          std::abs(interleaved[f * config.channels + ch])));
+                const float v = interleaved[f * config.channels + ch];
+                if (std::isfinite(v)) {
+                    peak = std::max(peak, static_cast<double>(std::abs(v)));
+                }
             }
         }
         programmePeak = std::max(programmePeak, peak);
@@ -100,7 +102,11 @@ audio::GainCurve duckingCurve(const EventMap& map, double durationSeconds,
     curve.hopMs = hopMs;
     const std::size_t hops = static_cast<std::size_t>(
         std::max(1.0, std::ceil(durationSeconds * 1000.0 / hopMs)));
-    curve.gainDb.assign(hops, 0.0f);
+    // Baseline is an upper bound, not 0 dB: combineMin() takes the minimum
+    // with the levelling curve, so a 0 dB baseline silently cancelled
+    // every levelling boost (dialogue never rose; harsh real-file test
+    // 2026-12-11). +12 dB = LevellingConfig's default max boost.
+    curve.gainDb.assign(hops, 12.0f);
 
     const double preSeconds = 0.250;
     const double postSeconds = 0.350;
