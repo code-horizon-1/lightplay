@@ -32,3 +32,53 @@ ZIP plays a local file with ceiling + pre-analysis ducking on the target
 Windows 10 PC, budgets measured on that PC (not estimated).
 - **Voice timbre untouched (user rule, 2026-12-11):** volume/levelling/ceiling are pure gain only - never alter a person's voice character, not even slightly. Colouring effects (EQ/exciter/reverb) optional and off by default.
 - **CPU < 1% (user top priority, 2026-12-11):** idle/background zero work; audio chain <1% of one core; video via D3D11VA hardware decode. Software-decoded heavy codecs (AV1/4K on 6th-gen Intel) are the documented exception - no fake claims.
+
+## Hard budgets + harsh-test measurements (2026-12-11)
+
+Guarantee path: the harsh tests run by default in CI ctest (Linux +
+Windows) - deterministic, no ffmpeg needed there. Experiment path: a real
+1080p H.264/AAC video generated locally by
+`tests/make_real_video_fixture.sh` (ffmpeg 8.1.2), decoded and measured
+with the same code (`lightplay_core_tests file.f32 [channels]`).
+
+Measured on the dev VM (AMD EPYC, shared/throttled ~1.5 GHz), real file,
+ceiling -12 dB: decoded peak +0.77 dBFS -> after chain -14.00 dBFS,
+0 samples above ceiling, inter-sample peak -13.99 dBFS; scream peak
+-2.02 -> -14.00 dBFS (RMS -20.9 vs dialogue RMS -22.2); gunshots
++0.77 -> -14.00; fight -10.14 -> -14.00; silence exact; loudness
+stddev 7.14 -> 3.51 dB; voice harmonic shape deviation <= 0.001 dB
+(gain-only, timbre untouched). Pre-analysis 60 s in ~0.03 s
+(~2000x realtime; a 45-min episode extrapolates to ~1-2 s of core math,
+decode time excluded). Audio chain worst case (all 10 EQ bands active +
+levelling + ceiling) ~200x realtime = ~0.5% of one core here; default
+(EQ off) ~800x = ~0.12%. Derating 2x for the user's 6th-gen Intel
+2 GHz (estimate, to be measured on his PC): worst ~1.0%, default ~0.25%
+of one core. Video decode is D3D11VA hardware, not counted here.
+
+Bugs the harsh tests caught and fixed: inter-sample (cubic) peaks broke
+the ceiling on full-scale noise (exact segment detection + per-frame
+stored required gain); NaN/Inf leaked and could poison EQ state
+(sanitised in limiter/biquad/downmix/loudness/event-map); >8 channels
+were not limited (any channel count now); ducking curve cancelled
+levelling boost (upper-bound baseline); gain curve used pow() per frame
+(now per hop); flat EQ bands ran full filter passes (exact identity,
+O(channels)); coefficient glide never settled (snap threshold).
+
+RAM budgets (hard caps): idle app <= 45 MB (target, unverified on target
+PC yet); stream cache <= 40 MiB total (mpv demuxer 32+8 MiB, vs 225 MiB
+default); 2 h film data: gain curve 2.75 MB, event bins 27.5 MB
+(transient, freed after analysis), waveform 2.06 MB; playlist 100k
+entries ~16-25 MB (QStringList, estimate). Pre-analysis MUST stream
+decode in chunks: whole-file float PCM is ~2.8 GB for 2 h stereo, so the
+pipeline budget is <= 64 MB extra RAM regardless of file length - a gate
+for that implementation, asserted as a model in CI
+(`harsh_memory_budget_model`).
+
+Internet budget (web streams): pull only the chosen quality (ytdl-format
+capped at 1080p H.264 + best audio), cache look-ahead 20 s, no playlist
+prefetch, no disk cache, no background downloads. Expected use =
+bitrate x 450 MB/hour per Mbps: 480p ~1 Mbps ~450 MB/h, 720p ~2.5 Mbps
+~1.1 GB/h, 1080p ~5 Mbps ~2.25 GB/h, audio-only 128 kbps ~58 MB/h.
+Abandoning a stream wastes at most the 20 s look-ahead (~12 MB at
+1080p). No parallel segment prefetch storms: single demuxer cache,
+bounded above.
