@@ -1,6 +1,6 @@
 # LightPlay resume point
 
-Resumed by the user on 2026-12-11 after the Shotcut deep analysis finished. Order: fix Windows build first, then scene-cover feature, then four deeper test rounds. Do not claim any step successful without evidence.
+Resumed by the user on 2026-12-11 after the Shotcut deep analysis finished. Order (fixed): (1) fix Windows + prove CI green Windows/Linux, (2) scene-cover feature + CI, (3) four deeper strict rounds. Fix/feature tests do not replace the rounds. Do not claim any step successful without evidence.
 
 ## Exact state verified 2026-12-11 21:30 UTC
 
@@ -21,3 +21,11 @@ Resumed by the user on 2026-12-11 after the Shotcut deep analysis finished. Orde
 2. Verify CI for the resulting head on Linux and Windows separately. If Windows fails, research dated sources, audit Windows/UI/app code between `b49d685` and `882334e`, fix root cause, push one complete snapshot, repeat until green.
 3. Only after green: implement scene-cover feature cleanly, test, push, verify CI.
 4. Then four different deeper rounds, each fresh research/scenarios, local proof, one push, green CI before the next.
+
+## Dot coordination (2026-12-12)
+
+- External agent "Dot" is linked to GitHub per the user; Muse must discuss with Dot always and monitor its work via GitHub Issue/PR.
+- Identity check 2026-12-12: collaborators = only `code-horizon-1` (admin); issues/PRs before this = 0. No mentionable Dot identity is visible in the repo. User must provide Dot's exact GitHub mention/username or point Dot to the issue.
+- Coordination issue: https://github.com/code-horizon-1/lightplay/issues/1 (full evidence, constraints, branch+PR, no merge/close without Muse review).
+- While Dot implements, Muse avoids competing edits on the same files; Muse discusses in issue/PR comments, monitors commits/PR/CI, reviews line by line, verifies blob SHA + green Windows/Linux CI before accepting. Dot's claims are not evidence.
+- Research: `docs/WINDOWS_CI_RESEARCH.md`. Rounds status: round 1 not started, round 2 not started, round 3 not started, round 4 not started (all gated on green Windows fix + scene-cover).
