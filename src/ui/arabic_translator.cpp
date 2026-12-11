@@ -12,6 +12,25 @@ struct Entry {
     const char* context;
     const char* source;
     const char* arabic;
+    {"lightplay::player::MpvPlayer", "Audio scan failed for: %1", "فشل مسح الصوت للملف: %1"},
+    {"lightplay::ui::AudioSettingsPanel", "Pre-analyse whole file first (no scream ever reaches you)", "تحليل الملف كاملًا أولًا (لن يصلك أي صراخ أبدًا)"},
+    {"lightplay::ui::MainWindow", "Analysing audio... %1%", "جارٍ تحليل الصوت... %1٪"},
+    {"lightplay::ui::MainWindow", "Auto-detect", "اكتشاف تلقائي"},
+    {"lightplay::ui::MainWindow", "Force Windows-1256 (Arabic)", "فرض Windows-1256 (العربية)"},
+    {"lightplay::ui::MainWindow", "HTTP proxy URL (empty = no proxy):", "رابط وكيل HTTP (فارغ = بلا وكيل):"},
+    {"lightplay::ui::MainWindow", "Pre-analysis needs a local file with known duration", "التحليل المسبق يحتاج ملفًا محليًا معلوم المدة"},
+    {"lightplay::ui::MainWindow", "Pre-analysis ready: %1 loud section(s) tamed", "التحليل المسبق جاهز: رُوّض %1 مقطع عالٍ"},
+    {"lightplay::ui::MainWindow", "Pre-analysis supports 48 kHz stereo for now (file is %1 Hz, %2 channels)", "التحليل المسبق يدعم 48 كيلوهرتز ستيريو حاليًا (الملف %1 هرتز، %2 قناة)"},
+    {"lightplay::ui::MainWindow", "Proxy must start with http://, https:// or socks5://", "يجب أن يبدأ الوكيل بـ http:// أو https:// أو socks5://"},
+    {"lightplay::ui::MainWindow", "Proxy off", "الوكيل متوقف"},
+    {"lightplay::ui::MainWindow", "Proxy set (applies to newly opened streams)", "عُيّن الوكيل (يسري على البثوث المفتوحة حديثًا)"},
+    {"lightplay::ui::MainWindow", "Proxy settings", "إعدادات الوكيل"},
+    {"lightplay::ui::MainWindow", "Proxy settings...", "إعدادات الوكيل..."},
+    {"lightplay::ui::MainWindow", "Subtitle encoding", "ترميز الترجمة"},
+    {"lightplay::ui::MainWindow", "Subtitle encoding: %1 (reload subtitle to apply)", "ترميز الترجمة: %1 (أعد تحميل الترجمة للتطبيق)"},
+    {"lightplay::ui::MainWindow", "Windows-1256 (Arabic)", "Windows-1256 (العربية)"},
+    {"lightplay::ui::MainWindow", "Audio scan failed for: %1", "فشل مسح الصوت للملف: %1"},
+    {"lightplay::ui::MainWindow", "Enable pre-analysis to see the real waveform", "فعّل التحليل المسبق لرؤية الموجة الصوتية الحقيقية"},
 };
 
 // Every user-visible tr() string in the application, translated.
