@@ -36,6 +36,7 @@ add_library(lightplay_core STATIC
     src/analysis/event_map.cpp
     src/waveform/peaks.cpp
     src/archive/zip_listing.cpp
+    src/tools/encode_job.cpp
 )
 add_library(LightPlay::core ALIAS lightplay_core)
 target_include_directories(lightplay_core PUBLIC
