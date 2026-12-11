@@ -23,6 +23,10 @@ struct ThemeTokens {
 };
 
 [[nodiscard]] const ThemeTokens& theme() noexcept;
+// Skin variants (QQ Player had skins): dark (default) / light. Applied
+// live via palette; waveform repaints from theme() tokens.
+void setLightTheme(bool light) noexcept;
+[[nodiscard]] bool lightTheme() noexcept;
 [[nodiscard]] QPalette makePalette(const ThemeTokens& tokens);
 
 } // namespace lightplay::ui
