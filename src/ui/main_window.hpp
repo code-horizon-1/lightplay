@@ -3,8 +3,13 @@
 #include "player/mpv_player.hpp"
 
 #include <QMainWindow>
+#include <QStringList>
 
+class QAction;
+class QDockWidget;
 class QLabel;
+class QListWidget;
+class QMenu;
 class QPushButton;
 class QSlider;
 class QWidget;
@@ -15,40 +20,109 @@ class AudioSettingsPanel;
 class WaveformWidget;
 
 // Main window: native video surface (HWND child for libmpv), transport
-// controls, seek bar, optional waveform (hidden by default), and the
-// audio settings panel. All user-visible strings go through tr() and the
-// layout uses Qt's direction-aware layouts, so Arabic RTL works by
-// setting the application layout direction.
+// controls, seek bar, playlist dock, optional waveform (hidden by
+// default), and the audio settings panel. All user-visible strings go
+// through tr() and the layout uses Qt's direction-aware layouts, so
+// Arabic RTL works by setting the application layout direction.
+//
+// Feature-parity scope (user, 2026-12-11): ALL QQ Player features in
+// this new clean-room build. See docs/FEATURE_PARITY.md for the honest
+// done/partial/todo checklist.
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget* parent = nullptr);
+    ~MainWindow() override;
 
     void openFile(const QString& pathOrUrl);
+    void openFiles(const QStringList& paths);
 
 protected:
     void showEvent(QShowEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
     void buildUi();
+    void buildMenus();
     void ensurePlayerInitialised();
     void updateTimeLabel();
     [[nodiscard]] static QString formatTime(double seconds);
+    [[nodiscard]] static bool isSubtitleFile(const QString& path);
+    [[nodiscard]] static bool isPlaylistFile(const QString& path);
+    [[nodiscard]] static bool isMediaFile(const QString& path);
+
+    // Playlist
+    void addToPlaylist(const QStringList& paths, bool playFirst);
+    void addFolderToPlaylist(const QString& folder, bool playFirst);
+    void playPlaylistIndex(int index);
+    void playNext(bool fromEndOfFile);
+    void playPrevious();
+    void refreshPlaylistWidget();
+    void loadPlaylistFile(const QString& path);
+    void savePlaylistFile(const QString& path);
+    void removeSelectedPlaylistItems();
+    void clearPlaylist();
+
+    // Persistence (QSettings): recent files, resume position, volume,
+    // mute, speed, window geometry, last playlist.
+    void loadSettings();
+    void saveSettings();
+    void rememberRecent(const QString& pathOrUrl);
+    void rebuildRecentMenu();
+    void saveResumePosition();
+    [[nodiscard]] double savedResumePosition(const QString& path) const;
+    void clearResumePosition(const QString& path);
+
+    // Dynamic menus (rebuilt when a file loads / tracks change).
+    void rebuildTrackMenus();
+    void fillTrackMenu(QMenu* menu, const QString& type, bool secondary);
+
+    void toggleFullscreen();
+    void toggleMiniMode();
+    void takeScreenshot();
+    void setSpeedAndRemember(double factor);
+    void showStatus(const QString& message);
 
     player::MpvPlayer player_;
     QWidget* videoSurface_ = nullptr;
     WaveformWidget* waveform_ = nullptr;
     AudioSettingsPanel* audioPanel_ = nullptr;
+    QDockWidget* playlistDock_ = nullptr;
+    QListWidget* playlistWidget_ = nullptr;
     QPushButton* playPauseButton_ = nullptr;
+    QPushButton* muteButton_ = nullptr;
     QSlider* seekSlider_ = nullptr;
     QSlider* volumeSlider_ = nullptr;
     QLabel* timeLabel_ = nullptr;
+    QMenu* recentMenu_ = nullptr;
+    QMenu* audioTrackMenu_ = nullptr;
+    QMenu* subtitleTrackMenu_ = nullptr;
+    QMenu* secondarySubtitleMenu_ = nullptr;
+    QAction* subtitleVisibleAction_ = nullptr;
+    QAction* deinterlaceAction_ = nullptr;
+    QAction* loopFileAction_ = nullptr;
+    QAction* loopPlaylistAction_ = nullptr;
+    QAction* shuffleAction_ = nullptr;
+    QAction* miniModeAction_ = nullptr;
+
+    QStringList playlist_;
+    QStringList recentFiles_;
+    QString currentPath_;
+    int currentIndex_ = -1;
     bool playerInitialised_ = false;
     bool seekSliderHeld_ = false;
+    bool suppressAutoAdvance_ = false;
+    bool miniMode_ = false;
     double durationSeconds_ = 0.0;
+    double pendingResumeSeconds_ = 0.0;
+    double subtitleDelaySeconds_ = 0.0;
+    double audioDelaySeconds_ = 0.0;
+    double subtitleScale_ = 1.0;
+    double abLoopStart_ = -1.0;
+    qint64 lastResumeSaveMs_ = 0;
 };
 
 } // namespace lightplay::ui
