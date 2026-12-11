@@ -14,6 +14,10 @@ BiquadCoefficients designBiquad(FilterType type, double sampleRateHz, double fre
         frequencyHz >= sampleRateHz * 0.5 || !(q > 0.0)) {
         return {};
     }
+    if (gainDb == 0.0 && type != FilterType::LowPass &&
+        type != FilterType::HighPass) {
+        return {};  // exact identity: flat EQ bands cost nothing
+    }
     const double w0 = 2.0 * kPi * frequencyHz / sampleRateHz;
     const double cosW0 = std::cos(w0);
     const double sinW0 = std::sin(w0);
@@ -114,11 +118,58 @@ void Biquad::process(float* interleaved, std::size_t frames) noexcept {
     if (interleaved == nullptr || channels_ == 0) {
         return;
     }
+    const auto isIdentity = [](const BiquadCoefficients& c) {
+        return c.b0 == 1.0 && c.b1 == 0.0 && c.b2 == 0.0 && c.a1 == 0.0 &&
+               c.a2 == 0.0;
+    };
+    // Flat band (the common case: most EQ bands at 0 dB) is O(channels),
+    // not a full filter pass: only the last two frames are needed to keep
+    // state in sync so enabling the band later does not click. Non-finite
+    // samples are sanitised by the ceiling limiter, always last in chain.
+    if (isIdentity(live_) && isIdentity(target_)) {
+        if (frames >= 2) {
+            for (std::size_t ch = 0; ch < channels_; ++ch) {
+                State& st = state_[ch];
+                const double x1 = interleaved[(frames - 1) * channels_ + ch];
+                const double x2 = interleaved[(frames - 2) * channels_ + ch];
+                st.x1 = std::isfinite(x1) ? x1 : 0.0;
+                st.x2 = std::isfinite(x2) ? x2 : 0.0;
+                st.y1 = st.x1;
+                st.y2 = st.x2;
+            }
+        }
+        return;
+    }
     const double smooth = smoothingSamples_ > 0.0
                               ? 1.0 - std::exp(-1.0 / smoothingSamples_)
                               : 1.0;
-    for (std::size_t frame = 0; frame < frames; ++frame) {
-        // Glide live coefficients toward the target (zipper-noise guard).
+    // Glide live coefficients toward the target (zipper guard), snapping
+    // once close: an asymptotic glide never reaches exact equality, so
+    // without the snap every frame paid glide math forever (harsh perf
+    // test, 2026-12-11). Settling takes ~8 time constants (~2048 samples
+    // at the default), inaudible and one-off per slider move.
+    std::size_t glideFrames = 0;
+    if (!(live_.b0 == target_.b0 && live_.b1 == target_.b1 &&
+          live_.b2 == target_.b2 && live_.a1 == target_.a1 &&
+          live_.a2 == target_.a2)) {
+        const double maxDiff =
+            std::max({std::abs(target_.b0 - live_.b0),
+                      std::abs(target_.b1 - live_.b1),
+                      std::abs(target_.b2 - live_.b2),
+                      std::abs(target_.a1 - live_.a1),
+                      std::abs(target_.a2 - live_.a2)});
+        if (maxDiff < 1e-9 || smooth >= 1.0) {
+            live_ = target_;
+        } else {
+            const double framesToSettle =
+                std::log(1e-9 / maxDiff) / std::log(1.0 - smooth);
+            glideFrames = static_cast<std::size_t>(
+                std::clamp(framesToSettle, 1.0, static_cast<double>(frames)));
+        }
+    }
+    const std::size_t glideEnd = std::min(glideFrames, frames);
+    std::size_t frame = 0;
+    for (; frame < glideEnd; ++frame) {
         live_.b0 += (target_.b0 - live_.b0) * smooth;
         live_.b1 += (target_.b1 - live_.b1) * smooth;
         live_.b2 += (target_.b2 - live_.b2) * smooth;
@@ -126,9 +177,64 @@ void Biquad::process(float* interleaved, std::size_t frames) noexcept {
         live_.a2 += (target_.a2 - live_.a2) * smooth;
         for (std::size_t ch = 0; ch < channels_; ++ch) {
             State& s = state_[ch];
-            const double x = interleaved[frame * channels_ + ch];
-            const double y = live_.b0 * x + live_.b1 * s.x1 + live_.b2 * s.x2 -
-                             live_.a1 * s.y1 - live_.a2 * s.y2;
+            double x = interleaved[frame * channels_ + ch];
+            if (!std::isfinite(x)) {
+                x = 0.0;
+            }
+            double y = live_.b0 * x + live_.b1 * s.x1 + live_.b2 * s.x2 -
+                       live_.a1 * s.y1 - live_.a2 * s.y2;
+            if (!std::isfinite(y)) {
+                y = 0.0;
+                s = State{};
+            }
+            s.x2 = s.x1;
+            s.x1 = x;
+            s.y2 = s.y1;
+            s.y1 = y;
+            interleaved[frame * channels_ + ch] = static_cast<float>(y);
+        }
+    }
+    if (glideEnd > 0 && glideEnd >= glideFrames) {
+        live_ = target_;  // snapped: remaining frames use exact target
+    }
+    // Settled fast path: hoisted coefficients and state, no per-frame
+    // branching beyond the finite checks.
+    const double b0 = live_.b0, b1 = live_.b1, b2 = live_.b2;
+    const double a1 = live_.a1, a2 = live_.a2;
+    if (channels_ == 2) {
+        State s0 = state_[0];
+        State s1 = state_[1];
+        for (; frame < frames; ++frame) {
+            float* in = interleaved + frame * 2;
+            double x0 = in[0];
+            double x1 = in[1];
+            if (!std::isfinite(x0)) x0 = 0.0;
+            if (!std::isfinite(x1)) x1 = 0.0;
+            double y0 = b0 * x0 + b1 * s0.x1 + b2 * s0.x2 - a1 * s0.y1 - a2 * s0.y2;
+            double y1 = b0 * x1 + b1 * s1.x1 + b2 * s1.x2 - a1 * s1.y1 - a2 * s1.y2;
+            if (!std::isfinite(y0)) { y0 = 0.0; s0 = State{}; }
+            if (!std::isfinite(y1)) { y1 = 0.0; s1 = State{}; }
+            s0.x2 = s0.x1; s0.x1 = x0; s0.y2 = s0.y1; s0.y1 = y0;
+            s1.x2 = s1.x1; s1.x1 = x1; s1.y2 = s1.y1; s1.y1 = y1;
+            in[0] = static_cast<float>(y0);
+            in[1] = static_cast<float>(y1);
+        }
+        state_[0] = s0;
+        state_[1] = s1;
+        return;
+    }
+    for (; frame < frames; ++frame) {
+        for (std::size_t ch = 0; ch < channels_; ++ch) {
+            State& s = state_[ch];
+            double x = interleaved[frame * channels_ + ch];
+            if (!std::isfinite(x)) {
+                x = 0.0;  // corrupt sample must not poison IIR state forever
+            }
+            double y = b0 * x + b1 * s.x1 + b2 * s.x2 - a1 * s.y1 - a2 * s.y2;
+            if (!std::isfinite(y)) {
+                y = 0.0;
+                s = State{};
+            }
             s.x2 = s.x1;
             s.x1 = x;
             s.y2 = s.y1;
