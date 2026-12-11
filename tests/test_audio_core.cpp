@@ -1,5 +1,6 @@
 #include "lightplay/analysis/event_map.hpp"
 #include "lightplay/archive/zip_listing.hpp"
+#include "lightplay/tools/encode_job.hpp"
 #include "lightplay/audio/audio_chain.hpp"
 #include "lightplay/audio/biquad.hpp"
 #include "lightplay/audio/downmix.hpp"
@@ -81,6 +82,77 @@ double interpolatedPeakChannel(const std::vector<float>& pcm, std::size_t channe
         }
     }
     return peak;
+}
+
+LP_TEST(encode_job_presets_trim_merge_gif_validation) {
+    using namespace lightplay::tools;
+    const auto has = [](const EncodePlan& plan, const char* name,
+                        const char* value) {
+        for (const auto& kv : plan.options) {
+            if (kv.first == name && kv.second == value) return true;
+        }
+        return false;
+    };
+    EncodeJob job;
+    job.inputs = {"episode.mkv"};
+    job.outputPath = "episode.mp4";
+    EncodePlan plan = planEncodeJob(job);
+    LP_CHECK(plan.valid);
+    LP_CHECK(has(plan, "of", "mp4"));
+    LP_CHECK(has(plan, "ovc", "libx264,mpeg4"));  // LGPL fallback chain
+    LP_CHECK(has(plan, "oac", "aac"));
+    LP_CHECK(has(plan, "ytdl", "no"));  // never pull network to encode
+    // Frame-accurate trim bounds land as absolute start/end.
+    job.startSeconds = 61.5;
+    job.endSeconds = 125.0;
+    plan = planEncodeJob(job);
+    LP_CHECK(plan.valid && has(plan, "start", "61.500") &&
+             has(plan, "end", "125.000"));
+    // Invalid: end before start, overwrite input, wrong extension.
+    job.endSeconds = 10.0;
+    LP_CHECK(!planEncodeJob(job).valid);
+    job.endSeconds = -1.0; job.startSeconds = 0.0;
+    job.outputPath = "episode.mkv";
+    LP_CHECK(!planEncodeJob(job).valid);
+    job.outputPath = "episode.mp4"; job.inputs = {"episode.mp4"};
+    LP_CHECK(!planEncodeJob(job).valid);
+    // Merge: multiple whole files, trim rejected.
+    job.preset = EncodePreset::MkvH265;
+    job.inputs = {"a.mkv", "b.mkv"};
+    job.outputPath = "merged.mkv";
+    plan = planEncodeJob(job);
+    LP_CHECK(plan.valid && has(plan, "ovc", "libx265,libsvtav1,mpeg4"));
+    job.startSeconds = 5.0;
+    LP_CHECK(!planEncodeJob(job).valid);
+    job.startSeconds = 0.0;
+    // GIF: bounded clip + palette graph; whole-film GIF rejected.
+    job.preset = EncodePreset::GifClip;
+    job.inputs = {"a.mkv"};
+    job.outputPath = "clip.gif";
+    LP_CHECK(!planEncodeJob(job).valid);
+    job.startSeconds = 10.0; job.endSeconds = 18.0;
+    plan = planEncodeJob(job);
+    LP_CHECK(plan.valid && has(plan, "oac", "no"));
+    bool palette = false;
+    for (const auto& kv : plan.options) {
+        if (kv.first == "vf" &&
+            kv.second.find("palettegen") != std::string::npos &&
+            kv.second.find("paletteuse") != std::string::npos) {
+            palette = true;
+        }
+    }
+    LP_CHECK(palette);
+    job.endSeconds = 200.0;
+    LP_CHECK(!planEncodeJob(job).valid);
+    // Stream-copy trim + audio-only presets.
+    job.preset = EncodePreset::CopyTrim;
+    job.outputPath = "cut.mkv"; job.endSeconds = 30.0;
+    plan = planEncodeJob(job);
+    LP_CHECK(plan.valid && has(plan, "ovc", "copy"));
+    job.preset = EncodePreset::Mp3Audio;
+    job.outputPath = "song.mp3"; job.startSeconds = 0.0; job.endSeconds = -1.0;
+    plan = planEncodeJob(job);
+    LP_CHECK(plan.valid && has(plan, "vid", "no"));
 }
 
 } // namespace
