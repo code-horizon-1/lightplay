@@ -152,4 +152,202 @@ audio::GainCurve combineMin(const audio::GainCurve& a, const audio::GainCurve& b
     return out;
 }
 
+
+// --- StreamingAnalyser -----------------------------------------------------
+namespace {
+constexpr double kHopMs = 10.0;
+}
+
+void StreamingAnalyser::addChunk(const float* interleaved, std::size_t frames) {
+    if (interleaved == nullptr || frames == 0 || config_.channels == 0 ||
+        !(config_.sampleRateHz > 0.0)) {
+        return;
+    }
+    const std::size_t binFrames = static_cast<std::size_t>(
+        std::max(1.0, std::round(config_.sampleRateHz * kHopMs / 1000.0)));
+    std::size_t f = 0;
+    while (f < frames) {
+        const std::size_t n = std::min(binFrames - framesInBin_, frames - f);
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t ch = 0; ch < config_.channels; ++ch) {
+                const float v = interleaved[(f + i) * config_.channels + ch];
+                if (std::isfinite(v)) {
+                    binPeak_ = std::max(binPeak_, std::abs(v));
+                    binSumSquares_ += static_cast<double>(v) * v;
+                }
+            }
+        }
+        f += n;
+        framesInBin_ += n;
+        totalFrames_ += n;
+        if (framesInBin_ == binFrames) {
+            Bin bin;
+            bin.peak = binPeak_;
+            bin.meanSquare = static_cast<float>(
+                binSumSquares_ /
+                static_cast<double>(binFrames * config_.channels));
+            bins_.push_back(bin);
+            framesInBin_ = 0;
+            binSumSquares_ = 0.0;
+            binPeak_ = 0.0f;
+        }
+    }
+}
+
+double StreamingAnalyser::secondsAnalysed() const noexcept {
+    return config_.sampleRateHz > 0.0
+               ? static_cast<double>(totalFrames_) / config_.sampleRateHz
+               : 0.0;
+}
+
+std::size_t StreamingAnalyser::stateBytes() const noexcept {
+    return bins_.capacity() * sizeof(Bin);
+}
+
+PreAnalysisResult StreamingAnalyser::finalise(double ceilingDb,
+                                              bool levellingEnabled) const {
+    PreAnalysisResult result;
+    result.durationSeconds = secondsAnalysed();
+    // Include the trailing partial bin so a gunshot in the last <10 ms
+    // is still seen.
+    std::vector<Bin> bins = bins_;
+    if (framesInBin_ > 0) {
+        Bin bin;
+        bin.peak = binPeak_;
+        bin.meanSquare = static_cast<float>(
+            binSumSquares_ /
+            static_cast<double>(framesInBin_ * config_.channels));
+        bins.push_back(bin);
+    }
+    if (bins.empty()) {
+        return result;
+    }
+
+    // Short-term loudness per hop: 400 ms sliding window over bin energy
+    // (same recipe as audio::shortTermLoudnessDb, from bins not PCM).
+    constexpr std::size_t kWindowHops = 40;
+    std::vector<float> loudness(bins.size(), -120.0f);
+    double sliding = 0.0;
+    double programmePeak = 0.0;
+    for (std::size_t i = 0; i < bins.size(); ++i) {
+        sliding += bins[i].meanSquare;
+        if (i >= kWindowHops) {
+            sliding -= bins[i - kWindowHops].meanSquare;
+        }
+        const std::size_t n = std::min(i + 1, kWindowHops);
+        const double meanSquare = sliding / static_cast<double>(n);
+        loudness[i] = meanSquare > 0.0
+                          ? static_cast<float>(10.0 * std::log10(meanSquare) - 0.691)
+                          : -120.0f;
+        programmePeak = std::max(programmePeak, static_cast<double>(bins[i].peak));
+    }
+    result.map.programmePeakDb = linearToDb(programmePeak);
+    result.map.dialogueLevelDb = audio::programmeLoudnessDb(loudness, 50.0);
+
+    // Events: same threshold/merge rules as analyseEvents(), on 10 ms bins.
+    const double thresholdDb =
+        std::max(config_.absolutePeakFloorDb,
+                 result.map.dialogueLevelDb + config_.loudAboveDialogueDb);
+    const std::size_t mergeGapBins = static_cast<std::size_t>(
+        std::max(0.0, config_.mergeGapMs / kHopMs));
+    std::size_t b = 0;
+    while (b < bins.size()) {
+        if (linearToDb(bins[b].peak) < thresholdDb) {
+            ++b;
+            continue;
+        }
+        const std::size_t start = b;
+        std::size_t lastLoud = b;
+        double peakDb = linearToDb(bins[b].peak);
+        double eventLoudness = loudness[b];
+        while (b < bins.size()) {
+            if (linearToDb(bins[b].peak) >= thresholdDb) {
+                lastLoud = b;
+                peakDb = std::max(peakDb, linearToDb(bins[b].peak));
+                eventLoudness = std::max(eventLoudness,
+                                         static_cast<double>(loudness[b]));
+            } else if (b - lastLoud > mergeGapBins) {
+                break;
+            }
+            ++b;
+        }
+        LoudEvent event;
+        event.startSeconds = static_cast<double>(start) * kHopMs / 1000.0;
+        event.endSeconds = static_cast<double>(lastLoud + 1) * kHopMs / 1000.0;
+        event.peakDb = peakDb;
+        event.loudnessDb = eventLoudness;
+        event.kind = (event.endSeconds - event.startSeconds) * 1000.0 <= 60.0
+                         ? EventKind::Transient
+                         : EventKind::SustainedLoud;
+        result.map.events.push_back(event);
+    }
+
+    // Gain curve: ducking (safety) combined with levelling (comfort).
+    audio::GainCurve ducking = duckingCurve(
+        result.map, std::max(result.durationSeconds, kHopMs / 1000.0), ceilingDb,
+        kHopMs);
+    if (levellingEnabled) {
+        audio::LevellingConfig levelling;
+        std::vector<double> desired(loudness.size());
+        for (std::size_t i = 0; i < loudness.size(); ++i) {
+            desired[i] = loudness[i] <= -70.0f
+                             ? 0.0
+                             : std::clamp(levelling.targetLoudnessDb - loudness[i],
+                                          levelling.maxCutDb, levelling.maxBoostDb);
+        }
+        // Look-ahead pre-duck (same backward pass as computeLevellingCurve).
+        for (std::size_t i = desired.size() - 1; i-- > 0;) {
+            const double allowed = desired[i + 1] +
+                                   kHopMs / std::max(1.0, levelling.attackMs) * 24.0;
+            if (desired[i] > allowed) {
+                desired[i] = std::max(desired[i + 1], allowed);
+            }
+        }
+        audio::GainCurve levellingCurve;
+        levellingCurve.hopMs = kHopMs;
+        levellingCurve.gainDb.resize(desired.size());
+        const double attackCoeff =
+            1.0 - std::exp(-kHopMs / std::max(1.0, levelling.attackMs));
+        const double releaseCoeff =
+            1.0 - std::exp(-kHopMs / std::max(1.0, levelling.releaseMs));
+        double gain = desired.empty() ? 0.0 : desired.front();
+        for (std::size_t i = 0; i < desired.size(); ++i) {
+            const double coeff = desired[i] < gain ? attackCoeff : releaseCoeff;
+            gain += (desired[i] - gain) * coeff;
+            levellingCurve.gainDb[i] = static_cast<float>(gain);
+        }
+        result.gainCurve = combineMin(levellingCurve, ducking);
+    } else {
+        // Ducking only: cap the +12 dB upper-bound baseline at 0 dB so
+        // quiet parts are never boosted when levelling is off.
+        for (float& g : ducking.gainDb) {
+            g = std::min(g, 0.0f);
+        }
+        result.gainCurve = ducking;
+    }
+
+    // Waveform peaks from bins: 50 buckets/s = 2 bins per bucket. Min/max
+    // are the symmetric peak (exact magnitude, sign unknown from bins -
+    // the widget draws magnitude, so this is visually exact).
+    const std::size_t buckets = (bins.size() + 1) / 2;
+    result.peaks.resize(buckets);
+    const double loudLinear = std::pow(10.0, -9.0 / 20.0);
+    for (std::size_t i = 0; i < buckets; ++i) {
+        float peak = bins[2 * i].peak;
+        double energy = bins[2 * i].meanSquare;
+        std::size_t n = 1;
+        if (2 * i + 1 < bins.size()) {
+            peak = std::max(peak, bins[2 * i + 1].peak);
+            energy += bins[2 * i + 1].meanSquare;
+            n = 2;
+        }
+        waveform::PeakBucket& bucket = result.peaks[i];
+        bucket.minSample = -peak;
+        bucket.maxSample = peak;
+        bucket.rms = static_cast<float>(std::sqrt(energy / static_cast<double>(n)));
+        bucket.loud = peak >= loudLinear;
+    }
+    return result;
+}
+
 } // namespace lightplay::analysis
