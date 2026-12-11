@@ -88,7 +88,7 @@ verification happens in CI and on the target PC (see ROADMAP).
 | Deinterlace toggle | done | `D` key (`deinterlace`) |
 | Brightness/contrast/saturation/gamma | done | Video menu ±5 steps, persisted |
 | Screenshot PNG/JPG to chosen file | done | `S` key (`screenshot-to-file`, subtitles included) |
-| GIF capture | todo | Deferred deliberately: Qt has no GIF writer and stock libmpv cannot encode from the playing instance; screenshot-sequence capture would stutter and lack palette optimisation. Belongs to the Phase-2 FFmpeg transcoder/trim pipeline (see Tools), not a hack |
+| GIF capture | partial | Tools → Make GIF clip: second-handle encode, single-pass lavfi split+palettegen+paletteuse graph (palette from the clip, validated FFmpeg 8.1.2), ≤60 s clip, width/fps capped in core; partial until Windows-verified |
 | Fullscreen | done | `F`, transport button, Esc exits |
 | Mini mode | done | View → Mini mode (compact, chrome hidden) |
 | Playback statistics overlay | done | View → Playback statistics (`I`), mpv built-in stats script |
@@ -101,20 +101,20 @@ verification happens in CI and on the target PC (see ROADMAP).
 
 | Feature | Status | Where |
 |---|---|---|
-| Transcode (H.264/H.265/AV1 encode) | todo | Planned FFmpeg job UI; no encoder bundled yet |
-| Video merge | todo | Planned with transcoder |
-| Clip trim / cut | todo | Planned with transcoder |
+| Transcode (H.264/H.265/AV1 encode) | partial | Tools menu MP4/MKV/WebM/MP3 via second libmpv handle encoding mode (`o/of/ovc/oac`), core-validated job plans (`tools/encode_job`, CI-tested), codec fallback chains for LGPL libmpv (libx264→mpeg4, libx265→libsvtav1→mpeg4), progress+cancel; partial until Windows-verified |
+| Video merge | partial | Tools → Merge playlist files: inputs encode sequentially into one MKV; same-codec/resolution inputs recommended; partial until Windows-verified |
+| Clip trim / cut | partial | Start/end trim in every convert tool (frame-accurate re-encode) + fast stream-copy trim (keyframe cut, instant/lossless); partial until Windows-verified |
 | Archive-as-playlist (ZIP/RAR) | partial | ZIP: clean-room central-directory listing in core (`archive/zip_listing`, ZIP64, encrypted entries skipped, bounded RAM, CI-tested) → playlist of libmpv `archive://` entries, nothing extracted. RAR/7z: opened directly, libmpv/libarchive expands internally (UI playlist not enumerated). Partial until Windows-verified; non-UTF8 entry names may mojibake |
 
 ## Shell, installer, updates
 
 | Feature | Status | Where |
 |---|---|---|
-| File associations (92-extension class coverage) | todo | Installer phase; must use Windows Default Apps UX, no UserChoice hash hacking |
-| Context-menu entry | todo | Installer phase (clean-room shell extension) |
-| `player://`-style protocol handler | todo | Installer phase |
+| File associations | partial | `packaging/lightplay.iss`: 30 media extensions via capabilities+OpenWithProgids (Default Apps UX, no UserChoice hacking); installer build/verification pending |
+| Context-menu entry | partial | Installer task: HKCU `*\shell\LightPlay` "Open with LightPlay"; pending installer verification |
+| `lightplay://` protocol handler | partial | Installer task + app unwraps `lightplay://<percent-encoded path/url>`; pending installer verification |
 | Thumbnail provider | todo | Optional, installer phase |
-| Per-user installer, no admin, no resident process | partial | CI portable ZIP done; Inno Setup installer todo |
+| Per-user installer, no admin, no resident process | partial | CI portable ZIP done; Inno Setup script `packaging/lightplay.iss` (per-user %LocalAppData%, Win10 17763+, tasks for assoc/context/protocol) written, ISCC build in CI still todo (workflow untouched this batch) |
 | Auto-update, SHA-256 + signature verified | todo | WinSparkle + SignPath (public OSS) planned; MD5 explicitly not replicated |
 | Crash reporting (opt-in) | todo | Crashpad design; original telemetry explicitly not replicated |
 | Telemetry / hardware fingerprinting | **not replicated by design** | Privacy: off/absent, per blueprint §7 |
@@ -126,12 +126,12 @@ verification happens in CI and on the target PC (see ROADMAP).
 |---|---|---|
 | Modern QQ-Player-like design, custom-painted theme | partial | Qt Widgets + theme tokens; Dark/Light skin variants (View → Theme, persisted `ui/theme`, applied live) done code-complete; fuller QQ-like skinning still partial |
 | Playlist + audio panel + waveform layout | done | Main window docks/splitter |
-| Arabic UI + RTL (precise, error-free) | done | Full Arabic translation of all 194 unique user-visible `tr()` strings (coverage verified by extraction diff), embedded `QTranslator` in `src/ui/arabic_translator.cpp` (no LinguistTools/`.qm` deployment risk in CI); Language menu Auto/English/العربية persisted, applied at startup; RTL mirroring for menus/docks/panels, media controls (transport, seek, volume, dB sliders, EQ band order, waveform timeline) deliberately stay LTR per professional-player convention |
+| Arabic UI + RTL (precise, error-free) | done | Full Arabic translation of all 216 unique user-visible `tr()` strings (coverage verified by extraction diff), embedded `QTranslator` in `src/ui/arabic_translator.cpp` (no LinguistTools/`.qm` deployment risk in CI); Language menu Auto/English/العربية persisted, applied at startup; RTL mirroring for menus/docks/panels, media controls (transport, seek, volume, dB sliders, EQ band order, waveform timeline) deliberately stay LTR per professional-player convention |
 | High-DPI scaling | partial | Qt 6 per-monitor DPI; verification on target PC pending |
 | Keyboard-first navigation | done | Space/arrows/F/M/V/X/Z/L/R/D/S/`[ ]`/PgUp/PgDn |
 | Splash screen / Lottie animation | todo | Original used Skia/Lottie; lightweight equivalent only if it costs nothing at startup |
 | Media library / watch history view | todo | Recent + resume done; library view planned |
-| Portable mode (settings beside exe) | todo | QSettings currently per-user registry/INI |
+| Portable mode (settings beside exe) | partial | `portable.txt` beside exe → settings in `lightplay.ini` beside exe; partial until Windows-verified |
 
 ## Honest summary of this batch
 
@@ -174,8 +174,14 @@ Plus archive-as-playlist (ZIP listing core + archive:// playback),
 bass + stereo widener (optional/off), Dark/Light themes, Arabic
 194/194 unique strings extraction-diff verified (0 missing, 0 stale).
 
-Still todo (largest first): realtime mode, transcoder/merge/trim/GIF tools, online subtitles, speech→Arabic
-translation + burned-in style learning, web-resolver tier, installer +
-file associations/context menu/protocol, signed auto-update,
+Tools/installer batch (2026-12-11): transcoder/trim/merge/GIF wired
+(core encode-job plans CI-tested, second-handle mpv encoding,
+progress+cancel, Arabic 216/216), Inno Setup per-user installer
+script with associations/context-menu/protocol tasks, portable mode,
+lightplay:// unwrap. All partial until Windows/CI verification;
+workflow file untouched, so ISCC installer build is not in CI yet.
+
+Still todo (largest first): realtime mode, online subtitles, speech→Arabic
+translation + burned-in style learning, web-resolver tier, signed auto-update,
 None of these are marked done anywhere until
 they are.
