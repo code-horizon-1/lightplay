@@ -37,6 +37,8 @@ add_library(lightplay_core STATIC
     src/analysis/realtime.cpp
     src/net/ytdlp_resolver.cpp
     src/subtitles/opensubtitles.cpp
+    src/subtitles/gemini_translate.cpp
+    src/net/update_check.cpp
     src/waveform/peaks.cpp
     src/archive/zip_listing.cpp
     src/tools/encode_job.cpp
