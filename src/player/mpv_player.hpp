@@ -74,12 +74,29 @@ public:
     void setAudioDelaySeconds(double seconds);
     void setSubtitleScale(double scale);
     void setSubtitleFontSize(int points);
+    // Subtitle styling (text subtitles; ASS needs ass-override to force).
+    // Colour format: "#RRGGBB" (mpv sub-color / sub-border-color).
+    void setSubtitleColor(const QString& hexColor);
+    void setSubtitleBorderColor(const QString& hexColor);
+    void setSubtitleBorderSize(double size);      // outline, 0..10
+    void setSubtitleShadowOffset(double offset);  // 0..10
+    void setSubtitleBold(bool bold);
+    void setSubtitleFont(const QString& family);  // empty = mpv default
+    void setSubtitlePosition(int percent);        // sub-pos, 0..150
+    void setSubtitleAssOverride(bool force);
 
     // Video adjustments.
     void setAspectRatioOverride(const QString& ratio);  // "no", "16:9", ...
     void setRotationDegrees(int degrees);               // 0/90/180/270
     [[nodiscard]] int rotationDegrees() const;
     void setDeinterlace(bool enabled);
+    // Mirror flip via labelled lavfi hflip/vflip filters. NOTE: a video
+    // filter forces frame download from the GPU, so flip is the one
+    // documented exception to the CPU<1% budget while it is on; it is
+    // off by default and costs nothing when off.
+    void setVideoFlip(bool horizontal, bool vertical);
+    // Built-in mpv stats overlay (codec, fps, dropped frames, hwdec).
+    bool toggleStatsOverlay();
     // brightness/contrast/saturation/gamma/hue, each -100..100.
     void setVideoAdjustment(const QString& name, int value);
     bool screenshotToFile(const QString& path, bool includeSubtitles = true);
@@ -127,6 +144,8 @@ private:
     mpv_handle* handle_ = nullptr;
     QTimer pollTimer_;
     AudioSettings audioSettings_;
+    bool flipHorizontal_ = false;
+    bool flipVertical_ = false;
     double lastPosition_ = -1.0;
     double lastDuration_ = -1.0;
     bool lastPaused_ = true;
