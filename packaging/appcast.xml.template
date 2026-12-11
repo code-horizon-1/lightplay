@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sparkle/WinSparkle appcast template. Publish over HTTPS only.
+     Sign each installer with: winsparkle-tool sign -f private.key LightPlay-Setup.exe
+     Paste the output as sparkle:edSignature. Private key NEVER in repo.
+     See docs/UPDATES_AND_AI.md. -->
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>LightPlay</title>
+    <item>
+      <title>LightPlay 0.2.0</title>
+      <sparkle:version>0.2.0</sparkle:version>
+      <sparkle:minimumSystemVersion>10.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/code-horizon-1/lightplay/releases/download/v0.2.0/LightPlay-Setup.exe"
+                 sparkle:version="0.2.0"
+                 sparkle:edSignature="REPLACE_WITH_EDDSA_SIGNATURE"
+                 length="0"
+                 type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>
