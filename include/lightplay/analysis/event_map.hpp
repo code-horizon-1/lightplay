@@ -54,8 +54,9 @@ struct EventMap {
                                      const EventMapConfig& config);
 
 // Build the ducking gain curve (dB per hop) that brings every event peak
-// down to ceilingDb, with pre/post ramps. Combined with the levelling
-// curve by taking the minimum gain at each hop.
+// down to ceilingDb, with pre/post ramps. This curve is an UPPER BOUND on
+// gain (+12 dB baseline outside events), combined with the levelling
+// curve by taking the minimum gain at each hop; do not apply it alone.
 [[nodiscard]] audio::GainCurve duckingCurve(const EventMap& map, double durationSeconds,
                                             double ceilingDb, double hopMs = 10.0);
 
