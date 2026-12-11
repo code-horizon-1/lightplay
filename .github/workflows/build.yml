@@ -10,10 +10,11 @@ name: Build
 #   unreleased), so aqtsource pins aqtinstall master commit
 #   076e1659807d0b362a3ed684d54c2e9c775eb9c7 which contains the fix.
 #   Drop aqtsource once aqtinstall > 3.3.0 ships on PyPI.
-#   libmpv LGPL dev build: zhongfly/mpv-winbuild 2026-09-13-13a4bfbc1a
-#     mpv-dev-lgpl-x86_64-20260913-git-13a4bfbc1a.7z
-#     SHA-256 152188dd100c7206917ca5e4d43d5b548170ad91046cdb0415dfde0e168fb640
-#     (mpv v0.41.0-1048-g13a4bfbc1, plain x86_64 so pre-Haswell CPUs run it;
+#   libmpv LGPL dev build: zhongfly/mpv-winbuild 2026-12-10-afd386480c
+#     mpv-dev-lgpl-x86_64-20261210-git-afd386480c.7z
+#     SHA-256 cbc707c66e3d8f16abca355a2c36b4fcc8feb0f7a7fbe9c75e11419e5dfa9f75
+#     (plain x86_64 so pre-Haswell CPUs run it; upstream keeps only 30 days
+#      of builds, so this pin must be refreshed regularly - 2026-09-13 pin 404d)
 #      plain variant chosen deliberately for the 6th-gen Intel target)
 # There is no Windows 10 hosted runner image; windows-2025 is pinned and
 # the code targets Windows 10 via _WIN32_WINNT=0x0A00. Hardware truth
@@ -47,8 +48,8 @@ jobs:
     name: Windows 10 target build (windows-2025 runner)
     runs-on: windows-2025
     env:
-      LIBMPV_URL: https://github.com/zhongfly/mpv-winbuild/releases/download/2026-09-13-13a4bfbc1a/mpv-dev-lgpl-x86_64-20260913-git-13a4bfbc1a.7z
-      LIBMPV_SHA256: 152188dd100c7206917ca5e4d43d5b548170ad91046cdb0415dfde0e168fb640
+      LIBMPV_URL: https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-10-afd386480c/mpv-dev-lgpl-x86_64-20261210-git-afd386480c.7z
+      LIBMPV_SHA256: cbc707c66e3d8f16abca355a2c36b4fcc8feb0f7a7fbe9c75e11419e5dfa9f75
     steps:
       - uses: actions/checkout@v7.0.1
 
