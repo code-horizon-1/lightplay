@@ -73,10 +73,12 @@ jobs:
           Get-ChildItem mpv-dev -Recurse -Filter libmpv-2.dll |
             Select-Object -First 1 -ExpandProperty FullName
 
+      # windows-2025 ships VS 2026 since 2026-06 (VS 2022 removed);
+      # Qt msvc2022_64 binaries are MSVC-ABI compatible with VS 2026.
       - name: Configure
         shell: pwsh
         run: |
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+          cmake -S . -B build -G "Visual Studio 18 2026" -A x64 `
             -DLIGHTPLAY_BUILD_UI=ON -DLIGHTPLAY_BUILD_TESTS=ON `
             -DLIGHTPLAY_WITH_LIBMPV=ON
 
