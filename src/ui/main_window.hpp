@@ -91,11 +91,13 @@ private:
     // Pre-analysis scan pipeline (segmented libmpv decode -> streaming
     // analyser -> cache -> riding gain + real waveform peaks).
     void maybeStartPreAnalysis();
-    void cancelPreAnalysis();
+    void cancelPreAnalysis(bool resumePlayback = true);
+    bool expandZipToPlaylist(const QString& path, bool playFirst);
     void applyPreAnalysisResult(analysis::PreAnalysisResult result,
                                 const QString& forPath);
     void updateRidingGain(double positionSeconds);
-    [[nodiscard]] QString preAnalysisCachePath(const QString& path) const;
+    [[nodiscard]] QString preAnalysisCachePath(const QString& path,
+                                               int audioTrackId) const;
     bool loadPreAnalysisCache(const QString& cachePath,
                               analysis::PreAnalysisResult& out) const;
     void savePreAnalysisCache(const QString& cachePath,
@@ -167,6 +169,7 @@ private:
     QString scanPath_;
     bool scanResumeAfter_ = false;
     bool hasPreAnalysis_ = false;
+    bool pendingRescan_ = false;
     analysis::PreAnalysisResult preAnalysis_;
     double lastRidingGainDb_ = 0.0;
     QString subtitleCodepage_ = QStringLiteral("auto");
