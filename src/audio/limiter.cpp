@@ -35,9 +35,10 @@ void TruePeakLimiter::setConfig(const Config& config) {
         config_.channels = 1;
     }
     delayFrames_ = static_cast<std::size_t>(
-        std::max(1.0, std::round(config_.lookAheadMs * config_.sampleRateHz / 1000.0)));
+        std::max(4.0, std::round(config_.lookAheadMs * config_.sampleRateHz / 1000.0)));
     delayLine_.assign(delayFrames_ * config_.channels, 0.0f);
-    previousFrame_.assign(config_.channels, 0.0f);
+    requiredGainLine_.assign(delayFrames_, 1.0);
+    history_.assign(3 * config_.channels, 0.0f);
     const double releaseSamples =
         std::max(1.0, config_.releaseMs * config_.sampleRateHz / 1000.0);
     releaseCoeff_ = 1.0 - std::exp(-1.0 / releaseSamples);
@@ -61,23 +62,27 @@ double TruePeakLimiter::currentGainDb() const noexcept {
 
 void TruePeakLimiter::reset() noexcept {
     std::fill(delayLine_.begin(), delayLine_.end(), 0.0f);
-    std::fill(previousFrame_.begin(), previousFrame_.end(), 0.0f);
+    std::fill(requiredGainLine_.begin(), requiredGainLine_.end(), 1.0);
+    std::fill(history_.begin(), history_.end(), 0.0f);
     delayPos_ = 0;
     windowMin_.clear();
     frameCounter_ = 0;
     gain_ = 1.0;
 }
 
-double TruePeakLimiter::framePeak(const float* frame) const noexcept {
+double TruePeakLimiter::segmentPeak(const float* incoming) const noexcept {
+    // Segment history_[1] -> history_[2], neighbours history_[0] and the
+    // incoming frame. Exact Catmull-Rom evaluation: the earlier
+    // neighbour approximation under-read patterns like (-,+,+,-) whose
+    // cubic overshoot reaches 1.25x (+1.94 dB) and broke the ceiling on
+    // full-scale noise (harsh stress test, 2026-12-11).
+    const std::size_t channels = config_.channels;
     double peak = 0.0;
-    for (std::size_t ch = 0; ch < config_.channels; ++ch) {
-        const double prev = previousFrame_[ch];
-        const double cur = frame[ch];
-        // Neighbours for the cubic: prev-prev approximated by prev (only
-        // shrinks the estimate slightly; the 0.7 dB margin covers it) and
-        // next approximated by cur for the same reason. The segment that
-        // matters, prev->cur, is fully covered.
-        peak = std::max(peak, interpolatedPeak(prev, prev, cur, cur));
+    for (std::size_t ch = 0; ch < channels; ++ch) {
+        peak = std::max(peak, interpolatedPeak(history_[ch],
+                                               history_[channels + ch],
+                                               history_[2 * channels + ch],
+                                               incoming[ch]));
     }
     return peak;
 }
@@ -106,54 +111,89 @@ void TruePeakLimiter::process(float* interleaved, std::size_t frames) noexcept {
     for (std::size_t frame = 0; frame < frames; ++frame) {
         float* in = interleaved + frame * channels;
 
-        // 1) Analyse the incoming frame (look-ahead side).
-        const double peak = framePeak(in);
-        const double requiredGain = peak > ceiling ? ceiling / peak : 1.0;
+        // 0) Sanitise: a NaN/Inf sample (corrupt decode) must never reach
+        //    the output or poison the gain trajectory.
+        double samplePeak = 0.0;
+        for (std::size_t ch = 0; ch < channels; ++ch) {
+            if (!std::isfinite(in[ch])) {
+                in[ch] = 0.0f;
+            }
+            samplePeak = std::max(samplePeak, static_cast<double>(std::abs(in[ch])));
+        }
+
+        // 1) Analyse the incoming frame (look-ahead side). The segment
+        //    f-2 -> f-1 can now be evaluated exactly (all four cubic
+        //    neighbours known) and still has ~look-ahead minus 2 frames
+        //    before it is emitted. Its required gain is stored on both
+        //    frames it touches, so the hard cap at emit time covers
+        //    inter-sample peaks, not just sample peaks. Skipped when the
+        //    worst possible cubic overshoot (1.25x) cannot reach the
+        //    ceiling - the common quiet-dialogue case costs nothing.
+        double requiredGain = samplePeak > ceiling ? ceiling / samplePeak : 1.0;
+        if (frameCounter_ >= 2) {
+            double historyPeak = samplePeak;
+            for (float v : history_) {
+                historyPeak = std::max(historyPeak, static_cast<double>(std::abs(v)));
+            }
+            if (historyPeak * 1.25 > ceiling) {
+                const double segPeak = segmentPeak(in);
+                if (segPeak > ceiling) {
+                    const double segGain = ceiling / segPeak;
+                    requiredGain = std::min(requiredGain, segGain);
+                    const std::size_t posPrev1 =
+                        (delayPos_ + delayFrames_ - 1) % delayFrames_;
+                    const std::size_t posPrev2 =
+                        (delayPos_ + delayFrames_ - 2) % delayFrames_;
+                    requiredGainLine_[posPrev1] =
+                        std::min(requiredGainLine_[posPrev1], segGain);
+                    requiredGainLine_[posPrev2] =
+                        std::min(requiredGainLine_[posPrev2], segGain);
+                }
+            }
+        }
         pushRequiredGain(requiredGain, frameCounter_);
         const double windowTarget =
             windowMin_.empty() ? 1.0 : windowMin_.front().second;
 
         // 2) Gain trajectory: glide down toward the window target during
-        //    the look-ahead, release slowly upward, never above target
-        //    once the peak is inside the window.
+        //    the look-ahead, release slowly upward.
         if (windowTarget < gain_) {
             gain_ += (windowTarget - gain_) * attackCoeff_;
         } else {
             gain_ += (windowTarget - gain_) * releaseCoeff_;
         }
 
-        // 3) Emit the delayed frame. Hard cap: the gain applied to this
-        //    frame may never exceed what this frame itself requires.
-        //    The delayed frame's required gain is the window minimum over
-        //    frames up to now only if it is still in the window; to be
-        //    exact we recompute from the delayed samples directly.
+        // 3) Emit the delayed frame. Hard cap: never above the gain this
+        //    frame itself requires (sample peak AND both inter-sample
+        //    segments touching it, stored in requiredGainLine_).
         float* delayed = &delayLine_[delayPos_ * channels];
         double delayedPeak = 0.0;
         for (std::size_t ch = 0; ch < channels; ++ch) {
             delayedPeak = std::max(delayedPeak,
                                    static_cast<double>(std::abs(delayed[ch])));
         }
-        // Inter-sample peaks around the delayed frame were already
-        // accounted for when those frames entered; the sample-peak cap
-        // here plus the margin keeps interpolated peaks under ceiling.
-        const double hardCap = delayedPeak > ceiling ? ceiling / delayedPeak : 1.0;
+        double hardCap = delayedPeak > ceiling ? ceiling / delayedPeak : 1.0;
+        hardCap = std::min(hardCap, requiredGainLine_[delayPos_]);
         const double appliedGain = std::min(gain_, hardCap);
-        gain_ = std::min(gain_, appliedGain == hardCap && hardCap < gain_
-                                       ? hardCap
-                                       : gain_);
+        if (appliedGain < gain_) {
+            gain_ = appliedGain;
+        }
 
-        float out[8];
-        for (std::size_t ch = 0; ch < channels && ch < 8; ++ch) {
-            out[ch] = static_cast<float>(delayed[ch] * appliedGain);
-        }
-        // 4) Store incoming frame into the delay line, remember for peak
-        //    interpolation, then write output over the input.
+        // 4) Per channel (any channel count): emit delayed*gain, store the
+        //    sanitised incoming frame and its required gain in the ring.
         for (std::size_t ch = 0; ch < channels; ++ch) {
-            previousFrame_[ch] = in[ch];
+            const float out = static_cast<float>(delayed[ch] * appliedGain);
             delayed[ch] = in[ch];
+            in[ch] = out;
         }
-        for (std::size_t ch = 0; ch < channels && ch < 8; ++ch) {
-            in[ch] = out[ch];
+        requiredGainLine_[delayPos_] = requiredGain;
+
+        // 5) Shift input history (f-3, f-2, f-1) for segment evaluation.
+        //    `in` now holds output, so read the stored copy in the ring.
+        for (std::size_t ch = 0; ch < channels; ++ch) {
+            history_[ch] = history_[channels + ch];
+            history_[channels + ch] = history_[2 * channels + ch];
+            history_[2 * channels + ch] = delayed[ch];
         }
         delayPos_ = (delayPos_ + 1) % delayFrames_;
         ++frameCounter_;
