@@ -1,0 +1,148 @@
+# Feature parity — QQ Player → LightPlay (clean-room)
+
+Binding user scope (2026-12-11): **ALL QQ Player features without
+exception** in the new program, with the latest stable technologies,
+modern design, lightness/smoothness/speed. Latest stable versions only,
+no downgrades. Existing files are edited in place rather than adding
+many new files.
+
+Source of the feature list: static analysis evidence only —
+`CLONE_BLUEPRINT.md` §4–5 and `QQPLAYER_MASTER_REPORT.md` (module,
+string and resource inventories of QQ Player 4.6.3.1104). No Tencent
+code, artwork, skins, icons or proprietary formats are used; every
+feature below is reimplemented clean-room on Qt 6.12.x + libmpv
+(LGPL, runtime-loaded) + FFmpeg 8.x, or in the engine-independent
+`lightplay_core`.
+
+Status key: **done** = implemented and wired in the UI ·
+**partial** = implemented in core/engine or UI but not yet verified
+end-to-end on Windows / missing a piece · **todo** = not implemented.
+"Done" here means code-complete in this repo; Windows runtime
+verification happens in CI and on the target PC (see ROADMAP).
+
+## Playback core
+
+| QQ Player feature | Status | Where |
+|---|---|---|
+| Local file playback, all common containers/codecs | done | libmpv/FFmpeg 8 (`src/player/mpv_player.cpp`) |
+| Modern codecs beyond the original (AV1/VP9/Opus/FLAC…) | done | FFmpeg 8 via libmpv; Skylake HW limits stated in README |
+| Hardware decode D3D11VA + software fallback | partial | `hwdec=d3d11va`, `vo=gpu-next`, `profile=fast`; Skylake verification pending on target PC |
+| 10-bit / HDR10 tone-mapping | partial | libmpv gpu-next default tone-mapping; not yet verified/tuned |
+| Open URL / HLS / DASH / HTTP(S) stream | done | File → Open URL; libmpv + yt-dlp hook (`ytdl=yes`) |
+| Web player servers in-program (user addition) | partial | Direct streams + yt-dlp when present; resolver tier + download-on-first-use still todo; DRM honestly impossible |
+| Proxy support | todo | mpv `http-proxy` option not yet exposed in UI |
+| Resume position per file | done | QSettings `resume/<sha1>`; saved every 5 s, on switch/close; cleared at end |
+| Recent files | done | File → Recent files (15), persisted, clearable |
+| Playlists: add files/folder, next/prev, double-click play | done | Playlist dock in `src/ui/main_window.cpp` |
+| Playlist load/save m3u/m3u8 (+ pls load) | done | `loadPlaylistFile` / `savePlaylistFile`; relative paths resolved |
+| Playlist loop / shuffle / remove / clear | done | Playback menu + dock buttons |
+| Last playlist restored on startup | done | QSettings `playlist/last` (no autoplay) |
+| Playback rate 0.25×–4× with pitch correction | done | Playback → speed menu, `[`/`]` keys; `audio-pitch-correction=yes`; persisted |
+| Frame step / frame step back | done | `.` / `,` keys, Playback menu |
+| A-B loop | done | `L` sets points, menu clear (`ab-loop-a/b`) |
+| Loop current file | done | Playback menu (`loop-file=inf`) |
+| Chapters next/previous | done | Playback menu (`add chapter ±1`) |
+| Seek bar, ±10 s, arrow-key seek, time display | done | Transport bar |
+| Volume 0–130 %, mute, persistence | done | Transport + `M`; QSettings |
+| Drag-and-drop files/folders/subtitles | done | `dropEvent` → playlist / subtitle add |
+| Single-instance + command-line file open | partial | CLI file argument done (`src/app/main.cpp`); single-instance gate todo |
+
+## Audio (QQ Player + FxSound merge + user additions)
+
+| Feature | Status | Where |
+|---|---|---|
+| Audio track selection | done | Audio → Audio track (dynamic from `track-list`) |
+| Audio delay offset ± | done | Audio menu ±0.1 s (`audio-delay`) |
+| Normalisation / levelling (anti-shouting) | partial | Core done + tested (`audio/loudness`, `analysis/event_map`); in-mpv riding chain present; pre-analysis scan pipeline still todo |
+| Fixed sound ceiling, separate toggle, never exceeded | partial | Core brickwall done + tested sample-by-sample (`audio/limiter`); in-mpv `alimiter` last in chain; provable in-chain hosting is Phase 4 |
+| Pre-analysis mode (whole file first, zero screams) | partial | Event-map core done; FFmpeg decode scan + envelope cache + UI progress todo |
+| Realtime mode (2 s analysis-ahead) | todo | Designed (ROADMAP Phase 2) |
+| 10-band EQ, fine-grained | done | `AudioSettingsPanel` + lavfi EQ; core RBJ EQ tested |
+| Dialogue boost / 5.1-7.1 downmix | partial | Core downmix tested; UI presence lift wired; multichannel matrix in pre-analysis pipeline todo |
+| WASAPI output | done | Via libmpv audio output |
+| Optional waveform, loud peaks coloured, click-seek | partial | Core + widget done, off by default; peaks generation from real file todo |
+| Bass / widener / exciter / reverb (FxSound extras) | todo | Clean-room DSP planned; not yet in panel |
+
+## Subtitles (optional, OFF by default per user spec)
+
+| Feature | Status | Where |
+|---|---|---|
+| Embedded subtitle track selection | done | Subtitles → Subtitle track (`sid`); selecting enables visibility |
+| External SRT/ASS/SSA/WebVTT/SMI loading | done | Load subtitle file + drag-and-drop (`sub-add`); rendering by libmpv/libass |
+| Dual subtitles (second track) | done | Subtitles → Second subtitle track (`secondary-sid`) |
+| Subtitle delay/sync ± | done | `X`/`Z` ±0.1 s (`sub-delay`), reset |
+| Visibility toggle | done | `V`; default off (`sub-auto=no`, `sub-visibility=no`) |
+| Font size / scale styling | partial | Size ± via `sub-scale`; font/colour/outline/shadow UI todo (`sub-font`, `sub-color`, …) |
+| Encoding auto-detection (UTF-8/GBK/Win-1256…) | partial | libmpv/libass charset handling; explicit detection UI todo |
+| Online subtitle search/download | todo | Provider-pluggable design (OpenSubtitles); Tencent service not replicated |
+| Speech → Arabic text translation (user addition) | todo | Gemini design in research; Phase 3 |
+| Learn burned-in subtitle style (user addition) | todo | OCR + few-shot design; Phase 3 |
+
+## Video
+
+| Feature | Status | Where |
+|---|---|---|
+| Aspect-ratio control | done | Video → Aspect ratio (`video-aspect-override`) |
+| Rotate 90° / reset | done | `R` key (`video-rotate`) |
+| Flip (horizontal/vertical) | todo | mpv `vf` flip/mirror not yet exposed |
+| Deinterlace toggle | done | `D` key (`deinterlace`) |
+| Brightness/contrast/saturation/gamma | done | Video menu ±5 steps, persisted |
+| Screenshot PNG/JPG to chosen file | done | `S` key (`screenshot-to-file`, subtitles included) |
+| GIF capture | todo | Needs clip-export pipeline (see Tools) |
+| Fullscreen | done | `F`, transport button, Esc exits |
+| Mini mode | done | View → Mini mode (compact, chrome hidden) |
+| Always on top | done | View menu |
+| Shader upscaling (FSR/Anime4K-style) | todo | Optional extra, off by default when added |
+
+## Tools (original: QLTranscoder / QLVideoMergeTool)
+
+| Feature | Status | Where |
+|---|---|---|
+| Transcode (H.264/H.265/AV1 encode) | todo | Planned FFmpeg job UI; no encoder bundled yet |
+| Video merge | todo | Planned with transcoder |
+| Clip trim / cut | todo | Planned with transcoder |
+| Archive-as-playlist (ZIP/RAR) | todo | libarchive design; original shipped UNRAR 3.50 |
+
+## Shell, installer, updates
+
+| Feature | Status | Where |
+|---|---|---|
+| File associations (92-extension class coverage) | todo | Installer phase; must use Windows Default Apps UX, no UserChoice hash hacking |
+| Context-menu entry | todo | Installer phase (clean-room shell extension) |
+| `player://`-style protocol handler | todo | Installer phase |
+| Thumbnail provider | todo | Optional, installer phase |
+| Per-user installer, no admin, no resident process | partial | CI portable ZIP done; Inno Setup installer todo |
+| Auto-update, SHA-256 + signature verified | todo | WinSparkle + SignPath (public OSS) planned; MD5 explicitly not replicated |
+| Crash reporting (opt-in) | todo | Crashpad design; original telemetry explicitly not replicated |
+| Telemetry / hardware fingerprinting | **not replicated by design** | Privacy: off/absent, per blueprint §7 |
+| QQ account / Tencent cloud / DRM key service | **not replicated by design** | Abandoned proprietary services; DRM playback honestly excluded |
+
+## UI / design / i18n
+
+| Feature | Status | Where |
+|---|---|---|
+| Modern QQ-Player-like design, custom-painted theme | partial | Qt Widgets + theme tokens (`src/ui/theme.cpp`); skin/theme variants todo |
+| Playlist + audio panel + waveform layout | done | Main window docks/splitter |
+| Arabic RTL readiness, `tr()` everywhere | done | Layout direction from locale; Arabic `.qm` translation todo |
+| High-DPI scaling | partial | Qt 6 per-monitor DPI; verification on target PC pending |
+| Keyboard-first navigation | done | Space/arrows/F/M/V/X/Z/L/R/D/S/`[ ]`/PgUp/PgDn |
+| Splash screen / Lottie animation | todo | Original used Skia/Lottie; lightweight equivalent only if it costs nothing at startup |
+| Media library / watch history view | todo | Recent + resume done; library view planned |
+| Portable mode (settings beside exe) | todo | QSettings currently per-user registry/INI |
+
+## Honest summary of this batch
+
+Implemented and wired in this batch: playlist (files/folder/m3u/pls,
+next/prev/shuffle/loop, double-click), recent files, resume position,
+volume/mute/speed persistence, playback-rate menu, frame step,
+chapters, A-B loop, screenshot, aspect ratio, rotate, deinterlace,
+video adjustments, audio/subtitle/secondary-subtitle track menus,
+subtitle load/delay/visibility/size, audio delay, fullscreen, mini
+mode, always-on-top.
+
+Still todo (largest first): pre-analysis scan pipeline wiring,
+transcoder/merge/trim tools, online subtitles, speech→Arabic
+translation + burned-in style learning, web-resolver tier, installer +
+file associations/context menu/protocol, signed auto-update, GIF
+capture, flip, subtitle styling UI, themes, Arabic translation file.
+None of these are marked done anywhere until they are.
