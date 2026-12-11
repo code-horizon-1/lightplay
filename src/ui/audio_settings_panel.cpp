@@ -89,6 +89,24 @@ AudioSettingsPanel::AudioSettingsPanel(QWidget* parent) : QWidget(parent) {
     }
     eqLayout->addWidget(bandsWidget);
     root->addWidget(eqGroup);
+
+    // Colouring extras (FxSound merge): optional and OFF by default;
+    // levelling/ceiling stay pure gain (voice-timbre rule).
+    auto* fxGroup = new QGroupBox(tr("Optional sound effects"), this);
+    auto* fxLayout = new QFormLayout(fxGroup);
+    bassSlider_ = makeDbSlider(fxGroup, -120, 120, 0);
+    bassValue_ = new QLabel(formatDb(0), fxGroup);
+    auto* bassRow = new QHBoxLayout();
+    bassRow->addWidget(bassSlider_);
+    bassRow->addWidget(bassValue_);
+    fxLayout->addRow(tr("Bass"), bassRow);
+    widenerSlider_ = makeDbSlider(fxGroup, 0, 100, 0);
+    widenerValue_ = new QLabel(QStringLiteral("0%"), fxGroup);
+    auto* widenerRow = new QHBoxLayout();
+    widenerRow->addWidget(widenerSlider_);
+    widenerRow->addWidget(widenerValue_);
+    fxLayout->addRow(tr("Stereo widener"), widenerRow);
+    root->addWidget(fxGroup);
     root->addStretch(1);
 
     const auto onChanged = [this] { emitSettings(); };
@@ -108,6 +126,14 @@ AudioSettingsPanel::AudioSettingsPanel(QWidget* parent) : QWidget(parent) {
     for (QSlider* slider : eqSliders_) {
         connect(slider, &QSlider::valueChanged, this, onChanged);
     }
+    connect(bassSlider_, &QSlider::valueChanged, this, [this](int v) {
+        bassValue_->setText(formatDb(v));
+        emitSettings();
+    });
+    connect(widenerSlider_, &QSlider::valueChanged, this, [this](int v) {
+        widenerValue_->setText(QStringLiteral("%1%").arg(v));
+        emitSettings();
+    });
 }
 
 player::MpvPlayer::AudioSettings AudioSettingsPanel::settings() const {
@@ -117,6 +143,8 @@ player::MpvPlayer::AudioSettings AudioSettingsPanel::settings() const {
     settings.ceilingDb = ceilingSlider_->value() / 10.0;
     settings.dialogueBoostDb = dialogueSlider_->value() / 10.0;
     settings.eqEnabled = eqCheck_->isChecked();
+    settings.bassGainDb = bassSlider_->value() / 10.0;
+    settings.stereoWidener = widenerSlider_->value() / 100.0;
     for (int i = 0; i < 10; ++i) {
         settings.eqGainDb[i] = eqSliders_[i]->value() / 10.0;
     }
