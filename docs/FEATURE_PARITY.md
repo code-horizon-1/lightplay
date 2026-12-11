@@ -95,7 +95,7 @@ verification happens in CI and on the target PC (see ROADMAP).
 | Window opacity | done | View → Window opacity 100/90/80/70 %, persisted |
 | Borderless window | done | View → Borderless window toggle, persisted |
 | Always on top | done | View menu |
-| Shader upscaling (FSR/Anime4K-style) | todo | Optional extra, off by default when added |
+| Shader upscaling (FSR/Anime4K-style) | partial | Clean-room adaptive-sharpen mpv `.hook` GLSL shader (no FSR/Anime4K code/weights), Video menu toggle OFF by default (zero cost off, GPU-only on, persisted, applied on init), embedded source in core `extras` CI-tested; Windows/GPU verification pending |
 
 ## Tools (original: QLTranscoder / QLVideoMergeTool)
 
@@ -113,10 +113,10 @@ verification happens in CI and on the target PC (see ROADMAP).
 | File associations | partial | `packaging/lightplay.iss`: 30 media extensions via capabilities+OpenWithProgids (Default Apps UX, no UserChoice hacking); installer build/verification pending |
 | Context-menu entry | partial | Installer task: HKCU `*\shell\LightPlay` "Open with LightPlay"; pending installer verification |
 | `lightplay://` protocol handler | partial | Installer task + app unwraps `lightplay://<percent-encoded path/url>`; pending installer verification |
-| Thumbnail provider | todo | COM IThumbnailProvider design recorded (docs/UPDATES_AND_AI.md); separate signed DLL + Explorer verification required, not faked. In-app media library done (below) |
+| Thumbnail provider | partial | COM DLL source `src/shell/thumbnail_provider.cpp` (IInitializeWithStream+IThumbnailProvider, Media Foundation frame extract ~1 s, HKCU registration, CLSID {436F3ACB-76A8-4C56-B937-60B274B4D8AA}) + CMake `LightPlayThumbnail` target (WIN32-guarded) + installer `thumbnails` task (unchecked). Partial until built/signed/verified in Explorer on Windows |
 | Per-user installer, no admin, no resident process | partial | CI portable ZIP done; Inno Setup script `packaging/lightplay.iss` (per-user %LocalAppData%, Win10 17763+, tasks for assoc/context/protocol) written, ISCC build in CI still todo (workflow untouched this batch) |
 | Auto-update, SHA-256 + signature verified | partial | Check-only flow wired: Help → Check for updates (appcast parse HTTPS-only, version compare, EdDSA presence reported, never installs unverifiable). WinSparkle 0.9.4 EdDSA + SignPath design + appcast template in docs/UPDATES_AND_AI.md; keypair/SignPath approval/CI DLL remain maintainer actions. MD5 not replicated |
-| Crash reporting (opt-in) | todo | Crashpad design; original telemetry explicitly not replicated |
+| Crash reporting (opt-in) | partial | Local minidump handler `src/app/crash_handler.cpp` (SetUnhandledExceptionFilter + MiniDumpWriteDump, precomputed path, no allocation/Qt in handler), Help toggle OFF by default, dump in AppLocalData/crashes, NEVER uploaded (no telemetry). Partial until Windows-verified |
 | Telemetry / hardware fingerprinting | **not replicated by design** | Privacy: off/absent, per blueprint §7 |
 | QQ account / Tencent cloud / DRM key service | **not replicated by design** | Abandoned proprietary services; DRM playback honestly excluded |
 
@@ -126,10 +126,10 @@ verification happens in CI and on the target PC (see ROADMAP).
 |---|---|---|
 | Modern QQ-Player-like design, custom-painted theme | partial | Qt Widgets + theme tokens; Dark/Light skin variants (View → Theme, persisted `ui/theme`, applied live) done code-complete; fuller QQ-like skinning still partial |
 | Playlist + audio panel + waveform layout | done | Main window docks/splitter |
-| Arabic UI + RTL (precise, error-free) | done | Full Arabic translation of all 264 unique user-visible `tr()` strings (coverage verified by extraction diff), embedded `QTranslator` in `src/ui/arabic_translator.cpp` (no LinguistTools/`.qm` deployment risk in CI); Language menu Auto/English/العربية persisted, applied at startup; RTL mirroring for menus/docks/panels, media controls (transport, seek, volume, dB sliders, EQ band order, waveform timeline) deliberately stay LTR per professional-player convention |
+| Arabic UI + RTL (precise, error-free) | done | Full Arabic translation of all 275 unique user-visible `tr()` strings (coverage verified by extraction diff), embedded `QTranslator` in `src/ui/arabic_translator.cpp` (no LinguistTools/`.qm` deployment risk in CI); Language menu Auto/English/العربية persisted, applied at startup; RTL mirroring for menus/docks/panels, media controls (transport, seek, volume, dB sliders, EQ band order, waveform timeline) deliberately stay LTR per professional-player convention |
 | High-DPI scaling | partial | Qt 6 per-monitor DPI; verification on target PC pending |
 | Keyboard-first navigation | done | Space/arrows/F/M/V/X/Z/L/R/D/S/`[ ]`/PgUp/PgDn |
-| Splash screen / Lottie animation | todo | Original used Skia/Lottie; lightweight equivalent only if it costs nothing at startup |
+| Splash screen / Lottie animation | partial | Lightweight painted QSplashScreen (one pixmap, no animation, no delay, finished when window shows), Help toggle persisted `ui/splash`; no Lottie runtime (lightness). Windows visual verification pending |
 | Media library / watch history view | partial | View → Media library: searchable index over playlist+recent+added folders (recursive cap 5000, core filter CI-tested), double-click plays; no thumbnails yet (see thumbnail provider) |
 | Portable mode (settings beside exe) | partial | `portable.txt` beside exe → settings in `lightplay.ini` beside exe; partial until Windows-verified |
 
@@ -193,10 +193,16 @@ target-PC verification; live-stream realtime exception stated in UI.
 Gemini/update/library batch (2026-12-11): speech→Arabic text via
 Gemini (core chunk/prompt/parse/repair/SRT/WAV-resample + appcast/
 library core, 27 cases/521 checks), style few-shot learning,
-check-only signed-update flow, media library, Arabic 264/264 unique
+check-only signed-update flow, media library, Arabic 264/275 unique
 strings. All partial until real-key/Windows verification.
 
+Extras batch (2026-12-11): clean-room sharpen/upscale shader
+(optional/off), Explorer thumbnail COM DLL + installer task, opt-in
+local-only minidump crash handler, lightweight splash; core 28 cases/
+530 checks, Arabic extraction-diff 0 missing / 0 stale. All partial
+until Windows/Explorer/target-PC verification.
+
 Still todo (largest first): signed auto-install (WinSparkle keys +
-SignPath), Explorer thumbnail provider, OCR engine,
+SignPath), OCR engine,
 None of these are marked done anywhere until
 they are.

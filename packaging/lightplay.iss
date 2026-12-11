@@ -33,6 +33,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Name: "fileassoc"; Description: "Register LightPlay for media files (choose defaults in Windows Settings)"
 Name: "contextmenu"; Description: "Add 'Open with LightPlay' to the file context menu"
 Name: "protocol"; Description: "Handle lightplay:// links"
+Name: "thumbnails"; Description: "Explorer video thumbnails (LightPlay provider)"; Flags: unchecked
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
@@ -66,6 +67,24 @@ const
     '.mp3', '.flac', '.wav', '.ogg', '.opus', '.m4a', '.aac', '.wma',
     '.ape', '.alac', '.aiff', '.mid', '.mka', '.ac3');
 
+procedure RegisterThumbnails;
+var
+  I: Integer;
+  VideoExts: array[0..15] of String;
+begin
+  VideoExts[0] := '.mp4'; VideoExts[1] := '.mkv'; VideoExts[2] := '.avi';
+  VideoExts[3] := '.mov'; VideoExts[4] := '.wmv'; VideoExts[5] := '.flv';
+  VideoExts[6] := '.webm'; VideoExts[7] := '.m4v'; VideoExts[8] := '.mpg';
+  VideoExts[9] := '.mpeg'; VideoExts[10] := '.ts'; VideoExts[11] := '.m2ts';
+  VideoExts[12] := '.vob'; VideoExts[13] := '.3gp'; VideoExts[14] := '.ogv';
+  VideoExts[15] := '.rmvb';
+  for I := 0 to 15 do
+    RegWriteStringValue(HKCU,
+      'Software\Classes\' + VideoExts[I] +
+      '\shellex\{E357FCCD-A995-4576-B01F-234630154E96}',
+      '', '{436F3ACB-76A8-4C56-B937-60B274B4D8AA}');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   I: Integer;
@@ -82,7 +101,10 @@ begin
         'LightPlay.Media', '');
     end;
   end;
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('thumbnails') then
+    RegisterThumbnails;
 end;
+
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
@@ -96,6 +118,12 @@ begin
         'LightPlay.Media');
   end;
 end;
+
+[Registry]
+; Explorer thumbnail provider (optional task, per-user HKCU only).
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{436F3ACB-76A8-4C56-B937-60B274B4D8AA}"; ValueType: string; ValueData: "LightPlay Thumbnail Provider"; Tasks: thumbnails; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{436F3ACB-76A8-4C56-B937-60B274B4D8AA}\InProcServer32"; ValueType: string; ValueData: "{app}\LightPlayThumbnail.dll"; Tasks: thumbnails
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{436F3ACB-76A8-4C56-B937-60B274B4D8AA}\InProcServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: thumbnails
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch LightPlay"; Flags: nowait postinstall skipifsilent unchecked

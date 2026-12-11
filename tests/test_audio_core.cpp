@@ -6,6 +6,7 @@
 #include "lightplay/net/update_check.hpp"
 #include "lightplay/archive/zip_listing.hpp"
 #include "lightplay/tools/encode_job.hpp"
+#include "lightplay/extras/extras.hpp"
 #include "lightplay/audio/audio_chain.hpp"
 #include "lightplay/audio/biquad.hpp"
 #include "lightplay/audio/downmix.hpp"
@@ -1188,6 +1189,20 @@ LP_TEST(update_appcast_version_and_library_filter) {
     LP_CHECK(net::filterLibrary({"x.mp4"}, "nomatch").empty());
 }
 
+
+LP_TEST(extras_shader_thumbnail_crash_names) {
+    namespace ex = lightplay::extras;
+    LP_CHECK(ex::shaderSourceLooksValid(ex::sharpenShaderSource()));
+    LP_CHECK(!ex::shaderSourceLooksValid("junk"));
+    LP_CHECK(std::string(ex::thumbnailProviderClsid()).size() == 38);
+    LP_CHECK(ex::isThumbnailExtension("C:/Films/Ep1.MKV"));
+    LP_CHECK(ex::isThumbnailExtension(".mp4"));
+    LP_CHECK(!ex::isThumbnailExtension("song.mp3"));
+    LP_CHECK(!ex::isThumbnailExtension("noext"));
+    LP_CHECK(ex::thumbnailExtensions().size() == 16);
+    LP_CHECK(ex::crashDumpFileName(2026,12,11,8,30,5,1234) ==
+             "LightPlay-crash-20261211-083005-1234.dmp");
+}
 
 } // namespace
 

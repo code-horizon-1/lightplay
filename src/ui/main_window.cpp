@@ -1001,6 +1001,19 @@ void MainWindow::buildMenus() {
         QSettings().setValue(QStringLiteral("video/flipVertical"), on);
         applyVideoFlip();
     });
+    QAction* shaderAction =
+        videoMenu->addAction(tr("Sharpen / upscale shader (GPU, optional)"));
+    shaderAction->setCheckable(true);
+    shaderAction->setChecked(
+        QSettings().value(QStringLiteral("video/shaderUpscaling"), false).toBool());
+    connect(shaderAction, &QAction::toggled, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("video/shaderUpscaling"), on);
+        ensurePlayerInitialised();
+        player_.setShaderUpscaling(on);
+        if (on) {
+            showStatus(tr("Shader on (uses GPU while active)"));
+        }
+    });
     videoMenu->addSeparator();
     const QVector<QPair<QString, QString>> adjustments = {
         {QStringLiteral("brightness"), tr("Brightness")},
@@ -1181,6 +1194,22 @@ void MainWindow::buildMenus() {
             [this] { showMediaLibrary(); });
 
     QMenu* helpMenu = menuBar()->addMenu(tr("&Help"));
+    QAction* crashAction = helpMenu->addAction(
+        tr("Save local crash dump (opt-in, never uploaded)"));
+    crashAction->setCheckable(true);
+    crashAction->setChecked(
+        QSettings().value(QStringLiteral("privacy/crashDumps"), false).toBool());
+    connect(crashAction, &QAction::toggled, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("privacy/crashDumps"), on);
+        showStatus(tr("Crash dump setting applies after restarting LightPlay."));
+    });
+    QAction* splashAction = helpMenu->addAction(tr("Show splash screen at startup"));
+    splashAction->setCheckable(true);
+    splashAction->setChecked(
+        QSettings().value(QStringLiteral("ui/splash"), true).toBool());
+    connect(splashAction, &QAction::toggled, this, [](bool on) {
+        QSettings().setValue(QStringLiteral("ui/splash"), on);
+    });
     QAction* updateAction = helpMenu->addAction(tr("Check for updates..."));
     connect(updateAction, &QAction::triggered, this,
             [this] { checkForUpdates(); });
@@ -1344,6 +1373,9 @@ void MainWindow::ensurePlayerInitialised() {
     player_.setSubtitleVisible(false);  // subtitles off by default
     player_.setHttpProxy(httpProxy_);
     player_.setSubtitleCodepage(subtitleCodepage_);
+    if (settings.value(QStringLiteral("video/shaderUpscaling"), false).toBool()) {
+        player_.setShaderUpscaling(true);
+    }
     applySubtitleStyle();
     applyVideoFlip();
 }

@@ -42,6 +42,7 @@ add_library(lightplay_core STATIC
     src/waveform/peaks.cpp
     src/archive/zip_listing.cpp
     src/tools/encode_job.cpp
+    src/extras/extras.cpp
 )
 add_library(LightPlay::core ALIAS lightplay_core)
 target_include_directories(lightplay_core PUBLIC
@@ -75,6 +76,7 @@ if(LIGHTPLAY_BUILD_UI)
             src/ui/arabic_translator.cpp
             src/ui/theme.cpp
             src/player/mpv_player.cpp
+            src/app/crash_handler.cpp
         )
         target_include_directories(LightPlay PRIVATE src)
         target_link_libraries(LightPlay PRIVATE LightPlay::core Qt6::Widgets Qt6::Network)
@@ -87,6 +89,21 @@ if(LIGHTPLAY_BUILD_UI)
             # without this MSVC decodes them in the system code page and
             # the Arabic UI would be mojibake despite compiling cleanly.
             target_compile_options(LightPlay PRIVATE /utf-8)
+        endif()
+        if(WIN32)
+            target_link_libraries(LightPlay PRIVATE dbghelp)
+            # Explorer thumbnail provider: separate COM DLL, loaded by
+            # Explorer on demand only (nothing resident). Registration is
+            # per-user via the installer task / DllRegisterServer.
+            option(LIGHTPLAY_BUILD_THUMBNAIL "Build Explorer thumbnail provider DLL" ON)
+            if(LIGHTPLAY_BUILD_THUMBNAIL)
+                add_library(LightPlayThumbnail SHARED
+                    src/shell/thumbnail_provider.cpp)
+                target_link_libraries(LightPlayThumbnail PRIVATE
+                    ole32 shlwapi mfplat mfreadwrite mfuuid)
+                lightplay_enable_warnings(LightPlayThumbnail)
+                install(TARGETS LightPlayThumbnail RUNTIME DESTINATION .)
+            endif()
         endif()
         install(TARGETS LightPlay RUNTIME DESTINATION .)
     else()

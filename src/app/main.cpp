@@ -1,3 +1,4 @@
+#include "app/crash_handler.hpp"
 #include "ui/arabic_translator.hpp"
 #include "ui/main_window.hpp"
 #include "ui/theme.hpp"
@@ -11,6 +12,12 @@
 #include <QFile>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QColor>
+#include <QFont>
+#include <QPainter>
+#include <QPixmap>
+#include <QSplashScreen>
+#include <QStandardPaths>
 #include <QUrl>
 
 int main(int argc, char* argv[]) {
@@ -41,6 +48,30 @@ int main(int argc, char* argv[]) {
         QSettings().value(QStringLiteral("ui/theme"), QStringLiteral("dark"))
                 .toString() == QStringLiteral("light"));
     QApplication::setPalette(lightplay::ui::makePalette(lightplay::ui::theme()));
+
+    // Opt-in local crash dumps (default OFF, never uploaded).
+    if (QSettings().value(QStringLiteral("privacy/crashDumps"), false).toBool()) {
+        lightplay::app::installLocalCrashDumpHandler(
+            QDir(QStandardPaths::writableLocation(
+                     QStandardPaths::AppLocalDataLocation))
+                .filePath(QStringLiteral("crashes")));
+    }
+    // Lightweight splash: one painted pixmap, no animation, no delay;
+    // shown only while the main window is constructed, then finished.
+    QSplashScreen* splash = nullptr;
+    if (QSettings().value(QStringLiteral("ui/splash"), true).toBool()) {
+        QPixmap pixmap(420, 200);
+        pixmap.fill(QColor(24, 26, 32));
+        QPainter painter(&pixmap);
+        painter.setPen(QColor(240, 242, 245));
+        painter.setFont(QFont(QStringLiteral("Segoe UI"), 28, QFont::Bold));
+        painter.drawText(pixmap.rect(), Qt::AlignCenter,
+                         QStringLiteral("LightPlay"));
+        painter.end();
+        splash = new QSplashScreen(pixmap);
+        splash->show();
+        QApplication::processEvents();
+    }
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
@@ -103,6 +134,10 @@ int main(int argc, char* argv[]) {
                          });
     }
     window.show();
+    if (splash != nullptr) {
+        splash->finish(&window);
+        delete splash;
+    }
     if (!args.isEmpty()) {
         QStringList opened = args;
         for (QString& arg : opened) {

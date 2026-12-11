@@ -1,6 +1,11 @@
 #include "player/mpv_player.hpp"
 
+#include "lightplay/extras/extras.hpp"
+
+#include <QDir>
+#include <QFile>
 #include <QLibrary>
+#include <QStandardPaths>
 #include <QStringList>
 #include <algorithm>
 #include <cmath>
@@ -794,6 +799,25 @@ int MpvPlayer::rotationDegrees() const {
 void MpvPlayer::setDeinterlace(bool enabled) {
     setPropertyString("deinterlace",
                       enabled ? QStringLiteral("yes") : QStringLiteral("no"));
+}
+
+void MpvPlayer::setShaderUpscaling(bool enabled) {
+    if (!enabled) {
+        setPropertyString("glsl-shaders", QString());
+        return;
+    }
+    // mpv takes shader file paths; materialise the embedded clean-room
+    // shader once into the cache dir (only when the user enables it).
+    const QString dir =
+        QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    QDir().mkpath(dir);
+    const QString path = QDir(dir).filePath(QStringLiteral("lightplay-sharpen.glsl"));
+    QFile file(path);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        file.write(extras::sharpenShaderSource());
+        file.close();
+        setPropertyString("glsl-shaders", path);
+    }
 }
 
 void MpvPlayer::setVideoAdjustment(const QString& name, int value) {

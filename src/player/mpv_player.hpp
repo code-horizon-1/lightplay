@@ -126,6 +126,9 @@ public:
     void setRotationDegrees(int degrees);               // 0/90/180/270
     [[nodiscard]] int rotationDegrees() const;
     void setDeinterlace(bool enabled);
+    // Optional clean-room sharpen/upscale GLSL shader, OFF by default
+    // (zero cost when off; GPU-only when on).
+    void setShaderUpscaling(bool enabled);
     // Mirror flip via labelled lavfi hflip/vflip filters. NOTE: a video
     // filter forces frame download from the GPU, so flip is the one
     // documented exception to the CPU<1% budget while it is on; it is

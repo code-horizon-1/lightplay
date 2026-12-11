@@ -21,6 +21,11 @@ struct Entry {
 // build needs no LinguistTools/lrelease (not guaranteed by the CI Qt
 // install) and no translation file can go missing at deployment.
 const Entry kEntries[] = {
+    {"lightplay::ui::MainWindow", "Sharpen / upscale shader (GPU, optional)", "مظلّل الحدة / الرفع (بطاقة الرسوم، اختياري)"},
+    {"lightplay::ui::MainWindow", "Shader on (uses GPU while active)", "المظلّل يعمل (يستخدم بطاقة الرسوم أثناء تفعيله)"},
+    {"lightplay::ui::MainWindow", "Save local crash dump (opt-in, never uploaded)", "حفظ ملف انهيار محلي (اختياري، لا يُرفع أبدًا)"},
+    {"lightplay::ui::MainWindow", "Crash dump setting applies after restarting LightPlay.", "يسري إعداد ملف الانهيار بعد إعادة تشغيل LightPlay."},
+    {"lightplay::ui::MainWindow", "Show splash screen at startup", "إظهار شاشة البداية عند التشغيل"},
     {"lightplay::ui::MainWindow", "&Help", "&مساعدة"},
     {"lightplay::ui::MainWindow", "Add folder to media library", "إضافة مجلد إلى مكتبة الوسائط"},
     {"lightplay::ui::MainWindow", "Add folder...", "إضافة مجلد..."},
