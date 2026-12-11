@@ -41,6 +41,10 @@ private:
     QSlider* dialogueSlider_ = nullptr;
     QLabel* dialogueValue_ = nullptr;
     QSlider* eqSliders_[10] = {};
+    QSlider* bassSlider_ = nullptr;
+    QLabel* bassValue_ = nullptr;
+    QSlider* widenerSlider_ = nullptr;
+    QLabel* widenerValue_ = nullptr;
 };
 
 } // namespace lightplay::ui
