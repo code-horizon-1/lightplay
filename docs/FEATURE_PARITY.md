@@ -45,7 +45,7 @@ verification happens in CI and on the target PC (see ROADMAP).
 | Seek bar, ±10 s, arrow-key seek, time display | done | Transport bar |
 | Volume 0–130 %, mute, persistence | done | Transport + `M`; QSettings |
 | Drag-and-drop files/folders/subtitles | done | `dropEvent` → playlist / subtitle add |
-| Single-instance + command-line file open | partial | CLI file argument done (`src/app/main.cpp`); single-instance gate todo |
+| Single-instance + command-line file open | done | QLocalServer gate in `src/app/main.cpp`: 2nd launch forwards file/URL to running window and exits; `--new-instance` bypass |
 
 ## Audio (QQ Player + FxSound merge + user additions)
 
@@ -72,7 +72,7 @@ verification happens in CI and on the target PC (see ROADMAP).
 | Dual subtitles (second track) | done | Subtitles → Second subtitle track (`secondary-sid`) |
 | Subtitle delay/sync ± | done | `X`/`Z` ±0.1 s (`sub-delay`), reset |
 | Visibility toggle | done | `V`; default off (`sub-auto=no`, `sub-visibility=no`) |
-| Font size / scale styling | partial | Size ± via `sub-scale`; font/colour/outline/shadow UI todo (`sub-font`, `sub-color`, …) |
+| Font size / scale styling | done | Size ± (`sub-scale`, persisted) + Subtitles → Subtitle style: colour presets (`sub-color`), outline ± (`sub-border-size`), position up/down (`sub-pos`), bold, font picker (`sub-font`), ASS force-style toggle (`sub-ass-override`), reset; all persisted |
 | Encoding auto-detection (UTF-8/GBK/Win-1256…) | partial | libmpv/libass charset handling; explicit detection UI todo |
 | Online subtitle search/download | todo | Provider-pluggable design (OpenSubtitles); Tencent service not replicated |
 | Speech → Arabic text translation (user addition) | todo | Gemini design in research; Phase 3 |
@@ -84,13 +84,16 @@ verification happens in CI and on the target PC (see ROADMAP).
 |---|---|---|
 | Aspect-ratio control | done | Video → Aspect ratio (`video-aspect-override`) |
 | Rotate 90° / reset | done | `R` key (`video-rotate`) |
-| Flip (horizontal/vertical) | todo | mpv `vf` flip/mirror not yet exposed |
+| Flip (horizontal/vertical) | done | Video menu mirror/vertical via labelled lavfi `hflip`/`vflip`; persisted. CPU note: a video filter forces GPU frame download, so flip is a documented exception to CPU<1% while on (off = zero cost) |
 | Deinterlace toggle | done | `D` key (`deinterlace`) |
 | Brightness/contrast/saturation/gamma | done | Video menu ±5 steps, persisted |
 | Screenshot PNG/JPG to chosen file | done | `S` key (`screenshot-to-file`, subtitles included) |
-| GIF capture | todo | Needs clip-export pipeline (see Tools) |
+| GIF capture | todo | Deferred deliberately: Qt has no GIF writer and stock libmpv cannot encode from the playing instance; screenshot-sequence capture would stutter and lack palette optimisation. Belongs to the Phase-2 FFmpeg transcoder/trim pipeline (see Tools), not a hack |
 | Fullscreen | done | `F`, transport button, Esc exits |
 | Mini mode | done | View → Mini mode (compact, chrome hidden) |
+| Playback statistics overlay | done | View → Playback statistics (`I`), mpv built-in stats script |
+| Window opacity | done | View → Window opacity 100/90/80/70 %, persisted |
+| Borderless window | done | View → Borderless window toggle, persisted |
 | Always on top | done | View menu |
 | Shader upscaling (FSR/Anime4K-style) | todo | Optional extra, off by default when added |
 
@@ -140,9 +143,16 @@ video adjustments, audio/subtitle/secondary-subtitle track menus,
 subtitle load/delay/visibility/size, audio delay, fullscreen, mini
 mode, always-on-top.
 
+Second batch (2026-12-11, after CI Build #13 green): subtitle styling
+(colour/outline/position/bold/font/ASS-override/reset), video flip
+mirror+vertical, single-instance gate, playback statistics overlay,
+window opacity, borderless toggle; Open URL dialog already existed
+(now remembers last URL). GIF capture assessed and deferred to the
+transcoder pipeline (reason in the Video table).
+
 Still todo (largest first): pre-analysis scan pipeline wiring,
-transcoder/merge/trim tools, online subtitles, speech→Arabic
+transcoder/merge/trim/GIF tools, online subtitles, speech→Arabic
 translation + burned-in style learning, web-resolver tier, installer +
-file associations/context menu/protocol, signed auto-update, GIF
-capture, flip, subtitle styling UI, themes, Arabic translation file.
-None of these are marked done anywhere until they are.
+file associations/context menu/protocol, signed auto-update, themes,
+Arabic translation file. None of these are marked done anywhere until
+they are.
