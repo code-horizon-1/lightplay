@@ -1,0 +1,40 @@
+#pragma once
+
+#include "player/mpv_player.hpp"
+
+#include <QWidget>
+
+class QCheckBox;
+class QSlider;
+class QLabel;
+
+namespace lightplay::ui {
+
+// Audio settings with SEPARATE toggles, per user specification:
+// levelling (anti-shouting), fixed sound ceiling, and EQ can each be
+// switched on/off independently. Fine-grained control: sliders are paired
+// with numeric readouts in 0.1 dB steps.
+class AudioSettingsPanel : public QWidget {
+    Q_OBJECT
+public:
+    explicit AudioSettingsPanel(QWidget* parent = nullptr);
+
+    [[nodiscard]] player::MpvPlayer::AudioSettings settings() const;
+
+signals:
+    void settingsChanged(const player::MpvPlayer::AudioSettings& settings);
+
+private:
+    void emitSettings();
+
+    QCheckBox* levellingCheck_ = nullptr;
+    QCheckBox* ceilingCheck_ = nullptr;
+    QCheckBox* eqCheck_ = nullptr;
+    QSlider* ceilingSlider_ = nullptr;
+    QLabel* ceilingValue_ = nullptr;
+    QSlider* dialogueSlider_ = nullptr;
+    QLabel* dialogueValue_ = nullptr;
+    QSlider* eqSliders_[10] = {};
+};
+
+} // namespace lightplay::ui
