@@ -126,7 +126,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     });
     connect(&player_, &player::MpvPlayer::errorOccurred, this,
             [this](const QString& message) {
-                QMessageBox::warning(this, tr("LightPlay"), message);
+                showAlert(QMessageBox::Warning, message);
             });
     connect(audioPanel_, &AudioSettingsPanel::settingsChanged, this,
             [this](const player::MpvPlayer::AudioSettings& settings) {
@@ -183,8 +183,12 @@ void MainWindow::buildUi() {
     waveform_->setVisible(false);  // optional, off by default
     root->addWidget(waveform_);
 
-    // Transport bar.
+    // Transport bar. Media controls keep left-to-right order even in an
+    // RTL interface (professional-player convention: seek/volume grow
+    // to the right, previous/play/next keep their spatial meaning, and
+    // the time readout stays LTR). Menus, docks and panels mirror.
     auto* transport = new QWidget(central);
+    transport->setLayoutDirection(Qt::LeftToRight);
     auto* transportLayout = new QHBoxLayout(transport);
     auto* previousButton = new QPushButton(tr("|<"), transport);
     previousButton->setToolTip(tr("Previous in playlist"));
@@ -195,10 +199,12 @@ void MainWindow::buildUi() {
     auto* backButton = new QPushButton(tr("-10s"), transport);
     auto* forwardButton = new QPushButton(tr("+10s"), transport);
     seekSlider_ = new QSlider(Qt::Horizontal, transport);
+    seekSlider_->setLayoutDirection(Qt::LeftToRight);
     seekSlider_->setRange(0, 10000);
     timeLabel_ = new QLabel(QStringLiteral("00:00 / 00:00"), transport);
     muteButton_ = new QPushButton(tr("Mute"), transport);
     volumeSlider_ = new QSlider(Qt::Horizontal, transport);
+    volumeSlider_->setLayoutDirection(Qt::LeftToRight);
     volumeSlider_->setRange(0, 130);
     volumeSlider_->setValue(100);
     volumeSlider_->setMaximumWidth(120);
@@ -708,37 +714,40 @@ void MainWindow::buildMenus() {
         applyVideoFlip();
     });
     videoMenu->addSeparator();
-    const QStringList adjustments = {QStringLiteral("brightness"),
-                                     QStringLiteral("contrast"),
-                                     QStringLiteral("saturation"),
-                                     QStringLiteral("gamma")};
-    for (const QString& name : adjustments) {
-        QAction* plus = videoMenu->addAction(tr("%1 +5").arg(name));
-        connect(plus, &QAction::triggered, this, [this, name] {
+    const QVector<QPair<QString, QString>> adjustments = {
+        {QStringLiteral("brightness"), tr("Brightness")},
+        {QStringLiteral("contrast"), tr("Contrast")},
+        {QStringLiteral("saturation"), tr("Saturation")},
+        {QStringLiteral("gamma"), tr("Gamma")}};
+    for (const auto& adjustment : adjustments) {
+        const QString name = adjustment.first;
+        const QString label = adjustment.second;
+        QAction* plus = videoMenu->addAction(tr("%1 +5").arg(label));
+        connect(plus, &QAction::triggered, this, [this, name, label] {
             QSettings settings;
             const QString key = QStringLiteral("video/") + name;
             const int value = std::min(100, settings.value(key, 0).toInt() + 5);
             settings.setValue(key, value);
             player_.setVideoAdjustment(name, value);
-            showStatus(tr("%1: %2").arg(name).arg(value));
+            showStatus(tr("%1: %2").arg(label).arg(value));
         });
-        QAction* minus = videoMenu->addAction(tr("%1 -5").arg(name));
-        connect(minus, &QAction::triggered, this, [this, name] {
+        QAction* minus = videoMenu->addAction(tr("%1 -5").arg(label));
+        connect(minus, &QAction::triggered, this, [this, name, label] {
             QSettings settings;
             const QString key = QStringLiteral("video/") + name;
             const int value = std::max(-100, settings.value(key, 0).toInt() - 5);
             settings.setValue(key, value);
             player_.setVideoAdjustment(name, value);
-            showStatus(tr("%1: %2").arg(name).arg(value));
+            showStatus(tr("%1: %2").arg(label).arg(value));
         });
     }
     QAction* resetAdjustments =
         videoMenu->addAction(tr("Reset video adjustments"));
     connect(resetAdjustments, &QAction::triggered, this, [this, adjustments] {
         QSettings settings;
-        for (const QString& name : adjustments) {
-            settings.setValue(QStringLiteral("video/") + name, 0);
-            player_.setVideoAdjustment(name, 0);
+        for (const auto& adjustment : adjustments) {
+            settings.setValue(QStringLiteral("video/") + adjustment.first, 0);
+            player_.setVideoAdjustment(adjustment.first, 0);
         }
     });
 
@@ -801,6 +810,38 @@ void MainWindow::buildMenus() {
     waveformAction->setChecked(false);  // optional, off by default
     connect(waveformAction, &QAction::toggled, this,
             [this](bool visible) { waveform_->setVisible(visible); });
+    viewMenu->addSeparator();
+    QMenu* languageMenu = viewMenu->addMenu(tr("Language"));
+    auto* languageGroup = new QActionGroup(this);
+    languageGroup->setExclusive(true);
+    const QString savedLanguage =
+        QSettings().value(QStringLiteral("ui/language"),
+                          QStringLiteral("auto"))
+            .toString();
+    const QVector<QPair<QString, QString>> languages = {
+        {QStringLiteral("auto"), tr("Auto (system)")},
+        {QStringLiteral("en"), QStringLiteral("English")},
+        {QStringLiteral("ar"), QStringLiteral("العربية")}};
+    for (const auto& language : languages) {
+        QAction* action = languageMenu->addAction(language.second);
+        action->setCheckable(true);
+        action->setChecked(language.first == savedLanguage);
+        languageGroup->addAction(action);
+        const QString code = language.first;
+        connect(action, &QAction::triggered, this, [this, code] {
+            QSettings settings;
+            if (settings.value(QStringLiteral("ui/language"),
+                               QStringLiteral("auto"))
+                    .toString() == code) {
+                return;
+            }
+            settings.setValue(QStringLiteral("ui/language"), code);
+            // Layout direction + translator are applied at startup, so a
+            // restart keeps every widget consistent (no half-mirrored UI).
+            showAlert(QMessageBox::Information,
+                      tr("Language will change after restarting LightPlay."));
+        });
+    }
 
     rebuildTrackMenus();
     rebuildRecentMenu();
@@ -814,9 +855,8 @@ void MainWindow::ensurePlayerInitialised() {
     const qint64 wid = static_cast<qint64>(videoSurface_->winId());
     playerInitialised_ = player_.initialise(wid, &error);
     if (!playerInitialised_) {
-        QMessageBox::critical(
-            this, tr("LightPlay"),
-            tr("The playback engine could not start.\n%1").arg(error));
+        showAlert(QMessageBox::Critical,
+                  tr("The playback engine could not start.\n%1").arg(error));
         return;
     }
     player_.applyAudioSettings(audioPanel_->settings());
@@ -1004,8 +1044,7 @@ void MainWindow::refreshPlaylistWidget() {
 void MainWindow::loadPlaylistFile(const QString& path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        QMessageBox::warning(this, tr("LightPlay"),
-                             tr("Could not read playlist: %1").arg(path));
+        showAlert(QMessageBox::Warning, tr("Could not read playlist: %1").arg(path));
         return;
     }
     const QDir baseDir = QFileInfo(path).absoluteDir();
@@ -1039,8 +1078,7 @@ void MainWindow::loadPlaylistFile(const QString& path) {
 void MainWindow::savePlaylistFile(const QString& path) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        QMessageBox::warning(this, tr("LightPlay"),
-                             tr("Could not write playlist: %1").arg(path));
+        showAlert(QMessageBox::Warning, tr("Could not write playlist: %1").arg(path));
         return;
     }
     QTextStream stream(&file);
@@ -1318,8 +1356,7 @@ void MainWindow::takeScreenshot() {
     if (player_.screenshotToFile(path, true)) {
         showStatus(tr("Screenshot saved: %1").arg(path));
     } else {
-        QMessageBox::warning(this, tr("LightPlay"),
-                             tr("Screenshot failed (no video?)."));
+        showAlert(QMessageBox::Warning, tr("Screenshot failed (no video?)."));
     }
 }
 
@@ -1332,6 +1369,12 @@ void MainWindow::setSpeedAndRemember(double factor) {
 
 void MainWindow::showStatus(const QString& message) {
     statusBar()->showMessage(message, 5000);
+}
+
+void MainWindow::showAlert(QMessageBox::Icon icon, const QString& text) {
+    QMessageBox box(icon, tr("LightPlay"), text, QMessageBox::NoButton, this);
+    box.addButton(tr("OK"), QMessageBox::AcceptRole);
+    box.exec();
 }
 
 void MainWindow::showEvent(QShowEvent* event) {
