@@ -34,18 +34,12 @@ struct Registrar {
 inline void reportFailure(const char* file, int line, const std::string& what) {
     ++registry().failures;
     std::printf("  FAIL [%s] %s:%d: %s\n", registry().current, file, line, what.c_str());
-    // GitHub Actions annotation: exact failing check visible on the run
-    // page even where logs need sign-in (diagnosed 2026-12-11, run 114).
-    std::printf("::error::FAIL [%s] %s:%d: %s\n", registry().current, file,
-                line, what.c_str());
-    std::fflush(stdout);
 }
 
 inline int runAll() {
     for (const auto& c : registry().cases) {
         registry().current = c.name.c_str();
         std::printf("[test] %s\n", c.name.c_str());
-        std::fflush(stdout);  // a crash must not hide the last case
         c.fn();
     }
     std::printf("\n%d test cases, %d checks, %d failures\n",
