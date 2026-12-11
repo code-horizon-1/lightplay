@@ -103,6 +103,12 @@ private:
     void ensureYtDlpThenOpen(const QString& url);
     // Online subtitles (OpenSubtitles, user's own API key).
     void searchOnlineSubtitles();
+    // Speech -> Arabic text subtitles via Gemini (user's own key).
+    void translateSpeechToArabic();
+    void learnSubtitleStyle();
+    // Check-only signed-update flow + in-app media library.
+    void checkForUpdates();
+    void showMediaLibrary();
     void cancelPreAnalysis(bool resumePlayback = true);
     bool expandZipToPlaylist(const QString& path, bool playFirst);
     void applyPreAnalysisResult(analysis::PreAnalysisResult result,
@@ -198,6 +204,8 @@ private:
     QNetworkAccessManager* network_ = nullptr;
     std::shared_ptr<std::atomic<bool>> encodeCancel_;
     QThread* encodeThread_ = nullptr;
+    std::shared_ptr<std::atomic<bool>> geminiCancel_;
+    QThread* geminiThread_ = nullptr;
 };
 
 } // namespace lightplay::ui
