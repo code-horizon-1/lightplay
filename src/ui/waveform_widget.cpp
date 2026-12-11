@@ -41,6 +41,9 @@ void WaveformWidget::clear() {
 }
 
 void WaveformWidget::paintEvent(QPaintEvent* /*event*/) {
+    // Timeline is painted in absolute left-to-right coordinates (start
+    // at the left) in both LTR and RTL interfaces, matching the seek
+    // bar; mousePressEvent uses the same mapping, so they never drift.
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, false);
     const ThemeTokens& tokens = theme();
