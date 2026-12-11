@@ -12,14 +12,14 @@ place; new files are added only when a feature genuinely needs one.
 | QQ-Player-like modern fast design, ALL features | `src/ui`, `src/player` | 1–3 | Playlist/recent/resume/tracks/screenshot/aspect/rotate/flip/speed/fullscreen/mini/stats/opacity/borderless/single-instance done (2026-12-11 batches); see FEATURE_PARITY.md |
 | Anti-shouting levelling (screams/fights) | `audio/loudness`, `analysis/event_map` | 1 | Core done + tested |
 | Fixed sound ceiling, separate toggle | `audio/limiter`, panel toggle | 1 | Core done + tested; alimiter in mpv chain |
-| Pre-analysis mode (whole file first, zero screams) | `analysis` + envelope cache + riding | 1 | Core done; FFmpeg decode scan + cache + UI progress next |
+| Pre-analysis mode (whole file first, zero screams) | `analysis` + envelope cache + riding | 1 | Wired 2026-12-11: segmented libmpv ao=pcm scan (no ffmpeg.exe), streaming analyser, cache, Arabic progress, riding, real waveform; Windows/target-PC verification pending |
 | Realtime mode (2 s analysis-ahead) | progressive analysis thread | 2 | Designed |
-| Optional waveform, loud peaks coloured | `waveform/peaks`, `WaveformWidget` | 1 | Core + widget done; real-file peaks generation next |
+| Optional waveform, loud peaks coloured | `waveform/peaks`, `WaveformWidget` | 1 | Real peaks from pre-analysis scan wired; Windows verification pending |
 | EQ / dialogue boost / downmix | `audio/equalizer`, `audio/downmix` | 1 | Core done; panel wired |
 | Subtitles incl. dual, delay, styling (optional/off) | libmpv/libass via `MpvPlayer` | 1–2 | Tracks/dual/delay/visibility/size + styling UI (colour/outline/position/bold/font/ASS-override) done; online search todo |
 | Tools: transcode / merge / trim / GIF | FFmpeg job UI | 2 | Todo |
 | Web player servers in-program | yt-dlp resolver tier + direct HLS/DASH | 2 | Direct URL/HLS done; resolver tier todo; DRM honestly excluded |
-| Arabic UI + RTL | `src/ui/arabic_translator.*`, Language menu | 1 | Done 2026-12-11: 168/168 strings, embedded translator, media controls stay LTR by design |
+| Arabic UI + RTL | `src/ui/arabic_translator.*`, Language menu | 1 | Done 2026-12-11: 187/187 strings, embedded translator, media controls stay LTR by design |
 | Speech → Arabic text translation (API) | Gemini client, chunking, timing repair | 3 | Designed |
 | Learn burned-in subtitle style | OCR extraction + few-shot style/glossary | 3 | Designed |
 | Shell: associations, context menu, protocol | installer + shell extension | 2 | Todo (Default Apps UX, no hash hacking) |
@@ -82,3 +82,16 @@ bitrate x 450 MB/hour per Mbps: 480p ~1 Mbps ~450 MB/h, 720p ~2.5 Mbps
 Abandoning a stream wastes at most the 20 s look-ahead (~12 MB at
 1080p). No parallel segment prefetch storms: single demuxer cache,
 bounded above.
+
+Pre-analysis scan design (researched before building, 2026-12-11): the
+bundle ships only libmpv-2.dll, so decoding uses a second libmpv
+handle (`vid=no`, `vo=null`, `ao=pcm`, `ao-pcm-file`, `untimed`,
+normalised `audio-channels=stereo` + `audio-samplerate=48000`, selected
+`aid`, `start`/`end` absolute per mpv manual). 60 s segments keep temp
+disk ~11 MB (whole-file WAV would be ~1.4 GB/2 h) and each segment is
+streamed into `StreamingAnalyser` in <=1 MB reads then deleted.
+Analyser state is 10 ms bins (peak+energy): 720k bins/2 h ~5.8 MB,
+inside the 64 MB gate; gunshot peaks survive exactly (max, not mean).
+Cache: CacheLocation/lightplay-analysis/<sha1(path|size|mtime|ceiling|
+levelling)>.bin (versioned, bounds-checked on load). Playback pauses
+during first scan and resumes after; cache hits apply instantly.
