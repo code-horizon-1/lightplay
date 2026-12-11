@@ -19,6 +19,7 @@ place; new files are added only when a feature genuinely needs one.
 | Subtitles incl. dual, delay, styling (optional/off) | libmpv/libass via `MpvPlayer` | 1–2 | Tracks/dual/delay/visibility/size + styling UI (colour/outline/position/bold/font/ASS-override) done; online search todo |
 | Tools: transcode / merge / trim / GIF | FFmpeg job UI | 2 | Todo |
 | Web player servers in-program | yt-dlp resolver tier + direct HLS/DASH | 2 | Direct URL/HLS done; resolver tier todo; DRM honestly excluded |
+| Arabic UI + RTL | `src/ui/arabic_translator.*`, Language menu | 1 | Done 2026-12-11: 168/168 strings, embedded translator, media controls stay LTR by design |
 | Speech → Arabic text translation (API) | Gemini client, chunking, timing repair | 3 | Designed |
 | Learn burned-in subtitle style | OCR extraction + few-shot style/glossary | 3 | Designed |
 | Shell: associations, context menu, protocol | installer + shell extension | 2 | Todo (Default Apps UX, no hash hacking) |
