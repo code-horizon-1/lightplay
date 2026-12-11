@@ -1,4 +1,7 @@
 #include "lightplay/analysis/event_map.hpp"
+#include "lightplay/analysis/realtime.hpp"
+#include "lightplay/net/ytdlp_resolver.hpp"
+#include "lightplay/subtitles/opensubtitles.hpp"
 #include "lightplay/archive/zip_listing.hpp"
 #include "lightplay/tools/encode_job.hpp"
 #include "lightplay/audio/audio_chain.hpp"
@@ -974,6 +977,114 @@ LP_TEST(zip_listing_central_directory_and_rejects_garbage) {
     std::remove(path.c_str());
     LP_CHECK(!lightplay::archive::listZipEntries("lp_no_such_file.zip", out));
 }
+
+LP_TEST(realtime_planner_ducks_before_scream_and_gunshot) {
+    using lightplay::analysis::RealtimeConfig;
+    using lightplay::analysis::RealtimePlanner;
+    RealtimeConfig cfg; cfg.ceilingDb = -12.0;
+    RealtimePlanner planner(cfg);
+    // 8 s: dialogue 0.07, scream 0.98 at 5.0-6.0, gunshot at 7.0.
+    const std::size_t frames = static_cast<std::size_t>(8.0 * kSampleRate);
+    std::vector<float> pcm(frames * 2, 0.0f);
+    for (std::size_t f = 0; f < frames; ++f) {
+        const double t = static_cast<double>(f) / kSampleRate;
+        double v = 0.07 * std::sin(2.0 * kPi * 220.0 * t);
+        if (t >= 5.0 && t < 6.0) v = 0.98 * std::sin(2.0 * kPi * 900.0 * t);
+        if (t >= 7.0 && t < 7.005) v = (f % 2 == 0) ? 0.99 : -0.99;
+        pcm[f * 2] = static_cast<float>(v);
+        pcm[f * 2 + 1] = static_cast<float>(v);
+    }
+    // Feed in awkward chunks, as the segment scanner does.
+    std::size_t done = 0;
+    while (done < frames) {
+        const std::size_t n = std::min<std::size_t>(12345, frames - done);
+        planner.addChunk(pcm.data() + done * 2, n, static_cast<double>(done) / kSampleRate);
+        done += n;
+    }
+    LP_CHECK_NEAR(planner.analysedUntilSeconds(), 8.0, 0.01);
+    LP_CHECK(planner.gainDbAt(1.0) == 0.0);          // quiet: untouched
+    LP_CHECK(planner.gainDbAt(3.5) < -1.0);          // ramping 1.5 s early
+    const double fullDuck = 20.0 * std::log10(dbToLinear(-12.0) / 0.98);
+    LP_CHECK_NEAR(planner.gainDbAt(4.8), fullDuck, 0.6);  // full pre-duck
+    LP_CHECK_NEAR(planner.gainDbAt(5.5), fullDuck, 0.6);
+    LP_CHECK(planner.gainDbAt(6.8) < -5.0);          // gunshot pre-duck
+    LP_CHECK(planner.gainDbAt(7.6) == 0.0);          // released after hold
+    for (double t = 0.0; t < 8.0; t += 0.05) {
+        LP_CHECK(planner.gainDbAt(t) <= 0.0);        // never boosts
+    }
+    // Ceiling guarantee on analysed material: peak * gain <= ceiling.
+    for (double t = 4.75; t < 6.0; t += 0.01) {
+        LP_CHECK(0.98 * dbToLinear(planner.gainDbAt(t)) <=
+                 dbToLinear(-12.0) * 1.02);
+    }
+    // Bounded RAM: feed another 10 minutes, state stays window-sized.
+    std::vector<float> quiet(static_cast<std::size_t>(kSampleRate) * 2, 0.01f);
+    for (int i = 0; i < 600; ++i) {
+        planner.addChunk(quiet.data(), quiet.size() / 2, 8.0 + i);
+    }
+    std::printf("realtime state after 608 s: %zu bytes\n", planner.stateBytes());
+    LP_CHECK(planner.stateBytes() < 64 * 1024);
+    // Seek discontinuity resets instead of mixing timelines.
+    planner.addChunk(quiet.data(), quiet.size() / 2, 0.0);
+    LP_CHECK(planner.gainDbAt(5.5) == 0.0);
+    // NaN/Inf cannot poison the planner.
+    std::vector<float> bad(4800 * 2, std::numeric_limits<float>::quiet_NaN());
+    planner.addChunk(bad.data(), 4800, 1.0);
+    LP_CHECK(std::isfinite(planner.gainDbAt(1.0)));
+}
+
+LP_TEST(ytdlp_resolver_pin_classification_and_bandwidth) {
+    namespace net = lightplay::net;
+    const auto pin = net::ytDlpPin();
+    LP_CHECK(pin.version == "2026.12.06");
+    LP_CHECK(pin.sha256Hex.size() == 64);
+    LP_CHECK(pin.downloadUrl.find(pin.version) != std::string_view::npos);
+    LP_CHECK(net::isDirectStreamUrl("https://cdn.example.com/a/b.m3u8?tok=1"));
+    LP_CHECK(net::isDirectStreamUrl("https://x.example/movie.MP4"));
+    LP_CHECK(net::isDirectStreamUrl("rtsp://cam.example/live"));
+    LP_CHECK(!net::isDirectStreamUrl("https://www.youtube.com/watch?v=abc"));
+    LP_CHECK(net::needsResolver("https://www.youtube.com/watch?v=abc"));
+    LP_CHECK(!net::needsResolver("https://cdn.example.com/a.mpd"));
+    LP_CHECK(!net::needsResolver("/local/file.mp4"));
+    LP_CHECK(net::ytdlFormatForHeight(720).find("height<=?720") !=
+             std::string::npos);
+    LP_CHECK(net::ytdlFormatForHeight(4320).find("height<=?1080") !=
+             std::string::npos);  // clamped: bandwidth/CPU budget
+    LP_CHECK(net::estimatedMegabytesPerHour(480) < 500.0);
+    LP_CHECK(net::estimatedMegabytesPerHour(1080) > 2000.0);
+    const std::string sums =
+        std::string(pin.sha256Hex) + "  yt-dlp.exe\n"
+        "72dc239eb5d7706361f166198753981d5353ef2d44672d0a5034a57ce595b26d  yt-dlp\n";
+    LP_CHECK(net::sha256FromSums(sums, "yt-dlp.exe") == pin.sha256Hex);
+    LP_CHECK(net::sha256FromSums(sums, "missing.exe").empty());
+    LP_CHECK(net::sha256Matches(std::string(pin.sha256Hex), pin.sha256Hex));
+    LP_CHECK(!net::sha256Matches(std::string(64, '0'), pin.sha256Hex));
+    LP_CHECK(!net::sha256Matches("short", pin.sha256Hex));
+}
+
+LP_TEST(opensubtitles_moviehash_and_search_url) {
+    namespace subs = lightplay::subtitles;
+    std::vector<std::uint8_t> head(65536, 0), tail(65536, 0);
+    // All-zero chunks: hash == fileSize.
+    LP_CHECK(subs::movieHash(200000, head.data(), head.size(),
+                             tail.data(), tail.size()) == "0000000000030d40");
+    head[0] = 1;  // first uint64 word = 1
+    LP_CHECK(subs::movieHash(200000, head.data(), head.size(),
+                             tail.data(), tail.size()) == "0000000000030d41");
+    LP_CHECK(subs::movieHash(1000, head.data(), head.size(),
+                             tail.data(), tail.size()).empty());
+    LP_CHECK(subs::movieHash(200000, nullptr, 0, tail.data(), tail.size())
+                 .empty());
+    const std::string url = subs::searchUrl("My Movie & Co", "ar,en",
+                                            "0000000000030d41");
+    LP_CHECK(url.find("api.opensubtitles.com/api/v1/subtitles?") !=
+             std::string::npos);
+    LP_CHECK(url.find("languages=ar,en") != std::string::npos);
+    LP_CHECK(url.find("moviehash=0000000000030d41") != std::string::npos);
+    LP_CHECK(url.find("query=My%20Movie%20%26%20Co") != std::string::npos);
+    LP_CHECK(subs::searchUrl("", "ar", "").empty());
+}
+
 
 } // namespace
 
