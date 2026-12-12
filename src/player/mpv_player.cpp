@@ -273,6 +273,12 @@ bool MpvPlayer::openFile(const QString& pathOrUrl) {
     }
     const QByteArray utf8 = pathOrUrl.toUtf8();
     const char* args[] = {"loadfile", utf8.constData(), nullptr};
+    // A gain envelope belongs to the previous file, not the new one.
+    if (ridingGainDb_ != 0.0) {
+        if (!setRidingGainDb(0.0)) {
+            applyAudioSettings(audioSettings_);
+        }
+    }
     const bool ok = command(args);
     if (!ok) {
         emit errorOccurred(tr("Could not open: %1").arg(pathOrUrl));
@@ -299,7 +305,14 @@ void MpvPlayer::seekSeconds(double seconds, bool relative) {
 }
 
 void MpvPlayer::setVolumePercent(double percent) {
-    setPropertyDouble("volume", std::clamp(percent, 0.0, 130.0));
+    volumePercent_ = std::isfinite(percent) ? std::clamp(percent, 0.0, 130.0) : 100.0;
+    if (!audioSettings_.ceilingEnabled) {
+        setPropertyDouble("volume", volumePercent_);
+    } else if (handle_ != nullptr && !setRidingGainDb(ridingGainDb_)) {
+        // Before playback libavfilter may not have a live graph yet.
+        // Set its initial gain without falling back to a downstream boost.
+        applyAudioSettings(audioSettings_);
+    }
 }
 
 void MpvPlayer::setSpeed(double factor) {
@@ -321,8 +334,12 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     if (handle_ == nullptr) {
         return;
     }
-    // Build the lavfi chain. Order matters: EQ -> dialogue -> riding
-    // volume (labelled, updated live) -> ceiling limiter LAST.
+    // mpv applies software volume after custom filters. Keep that at unity
+    // while protected and apply the same cubic slider curve before limiting.
+    if (settings.ceilingEnabled) {
+        setPropertyDouble("volume", 100.0);
+    }
+    // EQ and effects -> riding and user gain -> ceiling limiter LAST.
     QStringList filters;
     if (settings.eqEnabled) {
         static constexpr int kBandFreqs[10] = {31, 63, 125, 250, 500,
@@ -371,7 +388,8 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
                        .arg(std::clamp(settings.reverbAmount, 0.0, 1.0) * 0.5,
                             0, 'f', 2);
     }
-    filters << QStringLiteral("volume=volume=0dB");
+    filters << QStringLiteral("volume=volume=%1")
+                   .arg(filterGain(ridingGainDb_), 0, 'g', 16);
     if (settings.ceilingEnabled) {
         const auto ceiling = lightplay::audio::lavfiCeiling(settings.ceilingDb);
         // No automatic makeup gain. This limits sample peaks at the filter
@@ -385,6 +403,14 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     // The label belongs to mpv's wrapper, not FFmpeg's graph grammar.
     const QString chain = QStringLiteral("@ride:lavfi=[%1]").arg(filters.join(QLatin1Char(',')));
     setPropertyString("af", chain);
+    if (!settings.ceilingEnabled) {
+        setPropertyDouble("volume", volumePercent_);
+    }
+}
+
+double MpvPlayer::filterGain(double ridingDb) const {
+    const double ratio = audioSettings_.ceilingEnabled ? volumePercent_ / 100.0 : 1.0;
+    return std::pow(10.0, ridingDb / 20.0) * ratio * ratio * ratio;
 }
 
 bool MpvPlayer::setRidingGainDb(double gainDb) {
@@ -396,7 +422,8 @@ bool MpvPlayer::setRidingGainDb(double gainDb) {
     const double safeGain = std::isfinite(gainDb)
                                 ? std::clamp(gainDb, -60.0, 24.0)
                                 : 0.0;
-    const QByteArray value = QByteArray::number(safeGain, 'f', 2) + "dB";
+    ridingGainDb_ = safeGain;
+    const QByteArray value = QByteArray::number(filterGain(safeGain), 'g', 16);
     const char* args[] = {"af-command", "ride", "volume", value.constData(),
                           "volume", nullptr};
     return command(args);
