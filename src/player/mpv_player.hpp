@@ -197,6 +197,9 @@ private:
     mpv_handle* handle_ = nullptr;
     QTimer pollTimer_;
     AudioSettings audioSettings_;
+    double volumePercent_ = 100.0;
+    double ridingGainDb_ = 0.0;
+    [[nodiscard]] double filterGain(double ridingDb) const;
     bool flipHorizontal_ = false;
     bool flipVertical_ = false;
     double lastPosition_ = -1.0;
