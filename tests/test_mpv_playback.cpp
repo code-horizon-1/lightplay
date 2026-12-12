@@ -54,13 +54,14 @@ int main(int argc, char* argv[]) {
         return 2;
     }
     bool loaded = false;
+    double gainSentAt = -1.0;
     QObject::connect(&player, &lightplay::player::MpvPlayer::fileLoaded,
                      &app, [&loaded] {
         loaded = true;
         std::fputs("libmpv emitted fileLoaded\n", stderr);
     });
     QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
-                     &app, [&app, &player, &loaded](double seconds) {
+                     &app, [&app, &player, &loaded, &gainSentAt](double seconds) {
         const double duration = player.durationSeconds();
         if (!loaded || seconds < 0.5 || seconds > duration ||
             duration <= 3.9 || duration >= 4.1) {
@@ -69,8 +70,18 @@ int main(int argc, char* argv[]) {
         // Query track state after initial file/filter reconfiguration.
         for (const auto& track : player.tracks()) {
             if (track.type == QStringLiteral("audio") && track.selected) {
-                std::fprintf(stderr, "libmpv advanced to %.3f / %.3f s\n", seconds, duration);
-                app.exit(0);
+                if (gainSentAt < 0.0) {
+                    if (!player.setRidingGainDb(-6.0)) {
+                        std::fputs("libmpv rejected the live volume-filter command\n", stderr);
+                        app.exit(5);
+                        return;
+                    }
+                    gainSentAt = seconds;
+                } else if (seconds >= gainSentAt + 0.25) {
+                    std::fprintf(stderr, "libmpv advanced to %.3f / %.3f s after the gain command\n",
+                                 seconds, duration);
+                    app.exit(0);
+                }
                 return;
             }
         }

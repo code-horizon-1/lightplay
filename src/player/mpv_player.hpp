@@ -161,7 +161,7 @@ public:
     };
     void applyAudioSettings(const AudioSettings& settings);
     // Ride the pre-analysis / realtime gain envelope (dB, <= 0 for ducking).
-    void setRidingGainDb(double gainDb);
+    bool setRidingGainDb(double gainDb);
 
     // Web resolver tier: point mpv's ytdl hook at the verified,
     // download-on-first-use yt-dlp binary and cap quality (bandwidth

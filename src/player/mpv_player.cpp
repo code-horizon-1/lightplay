@@ -353,7 +353,7 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
                        .arg(std::clamp(settings.reverbAmount, 0.0, 1.0) * 0.5,
                             0, 'f', 2);
     }
-    filters << QStringLiteral("@ride:volume=volume=0dB");
+    filters << QStringLiteral("volume=volume=0dB");
     if (settings.ceilingEnabled) {
         // level=false is essential: alimiter's auto-makeup would otherwise
         // void the ceiling. latency=1 enables its look-ahead.
@@ -361,23 +361,24 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
         filters << QStringLiteral("alimiter=limit=%1:level=false:latency=1")
                        .arg(limitLinear, 0, 'f', 6);
     }
-    const QString chain = QStringLiteral("lavfi=[%1]").arg(filters.join(QLatin1Char(',')));
+    // The label belongs to mpv's wrapper, not FFmpeg's graph grammar.
+    const QString chain = QStringLiteral("@ride:lavfi=[%1]").arg(filters.join(QLatin1Char(',')));
     setPropertyString("af", chain);
 }
 
-void MpvPlayer::setRidingGainDb(double gainDb) {
+bool MpvPlayer::setRidingGainDb(double gainDb) {
     if (handle_ == nullptr) {
-        return;
+        return false;
     }
-    // af-command targets the labelled volume filter without rebuilding
-    // the chain (supported since mpv 2023-10-05, fix for #11180).
+    // Address mpv's wrapper label, then target the FFmpeg volume filter.
+    // FFmpeg's volume command accepts the expression, not an option pair.
     const double safeGain = std::isfinite(gainDb)
                                 ? std::clamp(gainDb, -60.0, 24.0)
                                 : 0.0;
-    const QByteArray value = QByteArray("volume=") +
-                             QByteArray::number(safeGain, 'f', 2) + "dB";
-    const char* args[] = {"af-command", "ride", "volume", value.constData(), nullptr};
-    command(args);
+    const QByteArray value = QByteArray::number(safeGain, 'f', 2) + "dB";
+    const char* args[] = {"af-command", "ride", "volume", value.constData(),
+                          "volume", nullptr};
+    return command(args);
 }
 
 void MpvPlayer::setYtDlpPath(const QString& path, const QString& jsRuntime) {
