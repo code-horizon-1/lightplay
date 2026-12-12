@@ -163,6 +163,11 @@ if(LIGHTPLAY_BUILD_UI)
                 add_test(NAME lightplay_mpv_local_playback
                     COMMAND lightplay_playback_smoke)
                 set_tests_properties(lightplay_mpv_local_playback PROPERTIES TIMEOUT 25)
+                foreach(ceiling 30 24 12)
+                    add_test(NAME lightplay_mpv_ceiling_${ceiling}
+                        COMMAND lightplay_playback_smoke --measure-ceiling -${ceiling})
+                    set_tests_properties(lightplay_mpv_ceiling_${ceiling} PROPERTIES TIMEOUT 25)
+                endforeach()
             endif()
         endif()
         if(WIN32)
