@@ -53,6 +53,11 @@ int main(int argc, char* argv[]) {
         std::fprintf(stderr, "%s\n", qPrintable(error));
         return 2;
     }
+    // Exercise the UI's lowest setting through the real playback chain.
+    lightplay::player::MpvPlayer::AudioSettings audio;
+    audio.ceilingEnabled = true;
+    audio.ceilingDb = -30.0;
+    player.applyAudioSettings(audio);
     bool loaded = false;
     double gainSentAt = -1.0;
     QObject::connect(&player, &lightplay::player::MpvPlayer::fileLoaded,

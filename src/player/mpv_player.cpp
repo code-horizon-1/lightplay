@@ -1,5 +1,6 @@
 #include "player/mpv_player.hpp"
 
+#include "lightplay/audio/lavfi_ceiling.hpp"
 #include "lightplay/extras/extras.hpp"
 #include "lightplay/resource/budgets.hpp"
 #include "lightplay/security/security.hpp"
@@ -355,11 +356,14 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     }
     filters << QStringLiteral("volume=volume=0dB");
     if (settings.ceilingEnabled) {
-        // level=false is essential: alimiter's auto-makeup would otherwise
-        // void the ceiling. latency=1 enables its look-ahead.
-        const double limitLinear = std::pow(10.0, settings.ceilingDb / 20.0);
-        filters << QStringLiteral("alimiter=limit=%1:level=false:latency=1")
-                       .arg(limitLinear, 0, 'f', 6);
+        const auto ceiling = lightplay::audio::lavfiCeiling(settings.ceilingDb);
+        // No automatic makeup gain. This limits sample peaks at the filter
+        // output; device output and inter-sample peaks are separate checks.
+        filters << QStringLiteral(
+                       "alimiter=limit=%1:level_in=%2:level_out=%3:level=false:latency=1")
+                       .arg(ceiling.limit, 0, 'g', 16)
+                       .arg(ceiling.inputGain, 0, 'g', 16)
+                       .arg(ceiling.outputGain, 0, 'g', 16);
     }
     // The label belongs to mpv's wrapper, not FFmpeg's graph grammar.
     const QString chain = QStringLiteral("@ride:lavfi=[%1]").arg(filters.join(QLatin1Char(',')));
