@@ -6,12 +6,18 @@
 #include <QObject>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QVariant>
+#include <QtEndian>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
 
 #include <cstdio>
 
 namespace {
 
-bool writeFixture(const QString& path) {
+bool writeFixture(const QString& path, bool measure = false) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         return false;
@@ -19,9 +25,9 @@ bool writeFixture(const QString& path) {
     QDataStream wav(&file);
     wav.setByteOrder(QDataStream::LittleEndian);
 
-    constexpr quint32 sampleRate = 8000;
-    constexpr quint32 sampleCount = sampleRate * 4;
-    constexpr quint32 dataBytes = sampleCount * 2;
+    const quint32 sampleRate = measure ? 48000U : 8000U;
+    const quint32 sampleCount = sampleRate * 4U;
+    const quint32 dataBytes = sampleCount * 2U;
     wav.writeRawData("RIFF", 4);
     wav << quint32{36 + dataBytes};
     wav.writeRawData("WAVEfmt ", 8);
@@ -31,15 +37,105 @@ bool writeFixture(const QString& path) {
     wav << dataBytes;
     for (quint32 i = 0; i < sampleCount; ++i) {
         // Nonzero, low-amplitude tone, synthetic and copyright-free.
-        wav << (i % 20 < 10 ? qint16{1024} : qint16{-1024});
+        const qint16 peak = measure
+            ? (i >= sampleRate && i < 3U * sampleRate ? qint16{29000} : qint16{128})
+            : qint16{1024};
+        wav << (i % 20 < 10 ? peak : static_cast<qint16>(-peak));
     }
     return file.flush() && wav.status() == QDataStream::Ok && file.error() == QFile::NoError;
+}
+
+bool verifyWav(const QString& path, double db) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 1000000)
+        return false;
+    const QByteArray wav = file.readAll();
+    if (wav.size() < 12 || wav.left(4) != "RIFF" || wav.mid(8, 4) != "WAVE")
+        return false;
+    const auto* data = reinterpret_cast<const uchar*>(wav.constData());
+    bool pcm = false;
+    for (qsizetype pos = 12; pos <= wav.size() - 8;) {
+        const auto size = static_cast<qsizetype>(qFromLittleEndian<quint32>(data + pos + 4));
+        const qsizetype start = pos + 8;
+        if (size > wav.size() - start)
+            return false;
+        const QByteArray id = wav.mid(pos, 4);
+        if (id == "fmt " && size >= 16) {
+            const auto format = qFromLittleEndian<quint16>(data + start);
+            pcm = (format == 1 || format == 0xfffe) &&
+                qFromLittleEndian<quint16>(data + start + 2) == 1 &&
+                qFromLittleEndian<quint32>(data + start + 4) == 48000 &&
+                qFromLittleEndian<quint16>(data + start + 14) == 16;
+        } else if (id == "data" && pcm && size >= 3 * 48000 * 2) {
+            int peak = 0;
+            int quietPeak = 0;
+            for (qsizetype offset = 0; offset + 1 < size; offset += 2) {
+                const int magnitude = std::abs(static_cast<int>(
+                    qFromLittleEndian<qint16>(data + start + offset)));
+                peak = std::max(peak, magnitude);
+                if (offset >= 4800 * 2 && offset < 38400 * 2)
+                    quietPeak = std::max(quietPeak, magnitude);
+            }
+            const int expected = static_cast<int>(32768.0 * std::pow(10.0, db / 20.0));
+            std::fprintf(stderr, "PCM sample peak at %.1f dB: %d (target %d); quiet peak: %d\n",
+                         db, peak, expected, quietPeak);
+            return peak <= expected + 4 && peak >= expected - 32 &&
+                   quietPeak >= 124 && quietPeak <= 132;
+        }
+        pos = start + size + size % 2;
+    }
+    return false;
+}
+
+int measureOutput(QCoreApplication& app, double db) {
+    QTemporaryDir temp;
+    const auto source = temp.filePath(QStringLiteral("ceiling-input.wav"));
+    const auto capture = temp.filePath(QStringLiteral("ceiling-output.wav"));
+    if (!temp.isValid() || !writeFixture(source, true))
+        return 1;
+
+    {
+        lightplay::player::MpvPlayer player;
+        player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
+        QString error;
+        if (!player.initialise(0, &error)) {
+            std::fprintf(stderr, "%s\n", qPrintable(error));
+            return 2;
+        }
+        lightplay::player::MpvPlayer::AudioSettings audio;
+        audio.ceilingEnabled = true;
+        audio.ceilingDb = db;
+        player.applyAudioSettings(audio);
+        player.setVolumePercent(100.0);
+        QObject::connect(&player, &lightplay::player::MpvPlayer::playbackFinished,
+                         &app, [&app] { app.exit(0); });
+        QObject::connect(&player, &lightplay::player::MpvPlayer::errorOccurred,
+                         &app, [&app](const QString& msg) {
+            std::fprintf(stderr, "%s\n", qPrintable(msg));
+            app.exit(3);
+        });
+        QTimer::singleShot(0, &player, [&app, &player, source] {
+            if (!player.openFile(source))
+                app.exit(3);
+        });
+        QTimer::singleShot(15000, &player, [&app] { app.exit(4); });
+        const int result = app.exec();
+        if (result != 0)
+            return result;
+    } // Destroy libmpv before opening its finalized WAV output.
+    return verifyWav(capture, db) ? 0 : 6;
 }
 
 } // namespace
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
+    if (app.arguments().size() == 3 &&
+        app.arguments().at(1) == QStringLiteral("--measure-ceiling")) {
+        bool valid = false;
+        const double db = app.arguments().at(2).toDouble(&valid);
+        return valid && db >= -30.0 && db <= -3.0 ? measureOutput(app, db) : 1;
+    }
     QTemporaryDir temp;
     const auto path = temp.filePath(QStringLiteral("lightplay-ci-tone.wav"));
     if (!temp.isValid() || !writeFixture(path)) {

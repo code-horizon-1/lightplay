@@ -12,6 +12,9 @@
 #include <QLibrary>
 #include <QStandardPaths>
 #include <QStringList>
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+#include <QVariant>
+#endif
 #include <algorithm>
 #include <cmath>
 
@@ -148,12 +151,21 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
     Q_UNUSED(wid);
     setOption("terminal", "yes");  // CTest captures diagnostic output.
     setOption("msg-level", "all=warn");
-    // Only the separate smoke-test binary uses null outputs.
-    // The shipped player always uses its normal Windows outputs.
-    if (!setOption("vo", "null") || !setOption("ao", "null") ||
+    // Only the test binary can direct playback into a temporary PCM file.
+    const auto capturePath = property("lightplay-smoke-pcm-path").toString().toUtf8();
+    const bool audioOutputReady = capturePath.isEmpty()
+        ? setOption("ao", "null")
+        : (setOption("ao", "pcm") &&
+           setOption("ao-pcm-file", capturePath.constData()) &&
+           setOption("ao-pcm-waveheader", "yes") &&
+           setOption("ao-pcm-append", "no") &&
+           setOption("audio-format", "s16") &&
+           setOption("audio-samplerate", "48000") &&
+           setOption("audio-channels", "mono"));
+    if (!setOption("vo", "null") || !audioOutputReady ||
         !setOption("hwdec", "no")) {
         if (errorOut != nullptr) {
-            *errorOut = QStringLiteral("Could not configure null outputs for smoke test.");
+            *errorOut = QStringLiteral("Could not configure headless test outputs.");
         }
         fnTerminateDestroy(handle_);
         handle_ = nullptr;
@@ -183,7 +195,12 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
     setOption("config", "no");  // no mpv.conf/script injection surface
     setOption("input-default-bindings", "no");
     setOption("input-vo-keyboard", "no");
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    // A capture must reach EOF and close its WAV instead of pausing at the end.
+    setOption("keep-open", capturePath.isEmpty() ? "yes" : "no");
+#else
     setOption("keep-open", "yes");
+#endif
     setOption("sub-auto", "no");  // subtitles optional/off by default
     setOption("ytdl", "no");  // enabled ONLY with verified yt-dlp path
     // (bare ytdl=yes would run any yt-dlp found on PATH/cwd)
