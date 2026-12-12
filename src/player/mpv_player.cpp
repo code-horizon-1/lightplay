@@ -195,7 +195,12 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
     setOption("config", "no");  // no mpv.conf/script injection surface
     setOption("input-default-bindings", "no");
     setOption("input-vo-keyboard", "no");
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    // A capture must reach EOF and close its WAV instead of pausing at the end.
+    setOption("keep-open", capturePath.isEmpty() ? "yes" : "no");
+#else
     setOption("keep-open", "yes");
+#endif
     setOption("sub-auto", "no");  // subtitles optional/off by default
     setOption("ytdl", "no");  // enabled ONLY with verified yt-dlp path
     // (bare ytdl=yes would run any yt-dlp found on PATH/cwd)
