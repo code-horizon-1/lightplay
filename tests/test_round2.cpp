@@ -838,6 +838,32 @@ LP_TEST(round2_resource_bounds_under_attack) {
     static_assert(resource::kPollMinimisedMs >= resource::kPollPausedMs);
 }
 
+LP_TEST(round2_cache_large_inventory_and_exact_limits) {
+    constexpr std::size_t fileCount = 100000;
+    constexpr std::uint64_t oneMiB = 1ull << 20;
+    std::vector<std::uint64_t> sizes(fileCount, oneMiB);
+
+    // Largest retained suffix under the normal file-count and byte caps.
+    LP_CHECK(resource::lruEvictCount(sizes.data(), sizes.size(),
+                                    resource::kDiskCacheTotalBytes,
+                                    resource::kDiskCacheMaxFiles)
+             == fileCount - resource::kDiskCacheMaxFiles);
+    LP_CHECK(resource::lruEvictCount(sizes.data(), sizes.size(),
+                                    fileCount * oneMiB, fileCount) == 0);
+    LP_CHECK(resource::lruEvictCount(sizes.data(), sizes.size(), 0, 0)
+             == fileCount);
+    // Zero-length files cost no byte budget but still count as files.
+    sizes.back() = 0;
+    LP_CHECK(resource::lruEvictCount(sizes.data(), sizes.size(), 0, fileCount)
+             == fileCount - 1);
+
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    constexpr std::uint64_t exactlyFits[] = {max - 1, 1};
+    constexpr std::uint64_t exceedsByOne[] = {max, 1};
+    LP_CHECK(resource::lruEvictCount(exactlyFits, 2, max, 2) == 0);
+    LP_CHECK(resource::lruEvictCount(exceedsByOne, 2, max, 2) == 1);
+}
+
 LP_TEST(round2_regressions_every_prior_bug) {
     Rng rng(666);
     // 1. Inter-sample cubic overshoot (-,+,+,-) broke ceiling (round harsh).
