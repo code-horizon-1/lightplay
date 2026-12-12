@@ -45,7 +45,7 @@ bool writeFixture(const QString& path, bool measure = false) {
     return file.flush() && wav.status() == QDataStream::Ok && file.error() == QFile::NoError;
 }
 
-bool verifyWav(const QString& path, double db) {
+bool verifyWav(const QString& path, double db, double volume) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() > 1000000)
         return false;
@@ -77,17 +77,18 @@ bool verifyWav(const QString& path, double db) {
                     quietPeak = std::max(quietPeak, magnitude);
             }
             const int expected = static_cast<int>(32768.0 * std::pow(10.0, db / 20.0));
-            std::fprintf(stderr, "PCM sample peak at %.1f dB: %d (target %d); quiet peak: %d\n",
-                         db, peak, expected, quietPeak);
+            std::fprintf(stderr, "PCM peak at %.1f dB, volume %.0f%%: %d (target %d); quiet peak: %d\n",
+                         db, volume, peak, expected, quietPeak);
             return peak <= expected + 4 && peak >= expected - 32 &&
-                   quietPeak >= 124 && quietPeak <= 132;
+                   (volume == 100.0 ? (quietPeak >= 124 && quietPeak <= 132)
+                                    : (quietPeak > 0 && quietPeak <= expected));
         }
         pos = start + size + size % 2;
     }
     return false;
 }
 
-int measureOutput(QCoreApplication& app, double db) {
+int measureOutput(QCoreApplication& app, double db, double volume) {
     QTemporaryDir temp;
     const auto source = temp.filePath(QStringLiteral("ceiling-input.wav"));
     const auto capture = temp.filePath(QStringLiteral("ceiling-output.wav"));
@@ -106,7 +107,7 @@ int measureOutput(QCoreApplication& app, double db) {
         audio.ceilingEnabled = true;
         audio.ceilingDb = db;
         player.applyAudioSettings(audio);
-        player.setVolumePercent(100.0);
+        player.setVolumePercent(volume);
         QObject::connect(&player, &lightplay::player::MpvPlayer::playbackFinished,
                          &app, [&app] { app.exit(0); });
         QObject::connect(&player, &lightplay::player::MpvPlayer::errorOccurred,
@@ -123,18 +124,22 @@ int measureOutput(QCoreApplication& app, double db) {
         if (result != 0)
             return result;
     } // Destroy libmpv before opening its finalized WAV output.
-    return verifyWav(capture, db) ? 0 : 6;
+    return verifyWav(capture, db, volume) ? 0 : 6;
 }
 
 } // namespace
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
-    if (app.arguments().size() == 3 &&
+    if ((app.arguments().size() == 3 || app.arguments().size() == 4) &&
         app.arguments().at(1) == QStringLiteral("--measure-ceiling")) {
         bool valid = false;
         const double db = app.arguments().at(2).toDouble(&valid);
-        return valid && db >= -30.0 && db <= -3.0 ? measureOutput(app, db) : 1;
+        bool validVolume = true;
+        const double volume = app.arguments().size() == 4
+            ? app.arguments().at(3).toDouble(&validVolume) : 100.0;
+        return valid && validVolume && db >= -30.0 && db <= -3.0 &&
+            (volume == 100.0 || volume == 130.0) ? measureOutput(app, db, volume) : 1;
     }
     QTemporaryDir temp;
     const auto path = temp.filePath(QStringLiteral("lightplay-ci-tone.wav"));
