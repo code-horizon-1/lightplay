@@ -145,6 +145,8 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
     // default key bindings (the app owns the keyboard).
 #ifdef LIGHTPLAY_HEADLESS_SMOKE
     Q_UNUSED(wid);
+    setOption("terminal", "yes");  // CTest captures diagnostic output.
+    setOption("msg-level", "all=warn");
     // Only the separate smoke-test binary uses null outputs.
     // The shipped player always uses its normal Windows outputs.
     if (!setOption("vo", "null") || !setOption("ao", "null") ||

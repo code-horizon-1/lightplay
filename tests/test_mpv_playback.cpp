@@ -2,11 +2,12 @@
 
 #include <QCoreApplication>
 #include <QDataStream>
-#include <QDebug>
 #include <QFile>
 #include <QObject>
 #include <QTemporaryDir>
 #include <QTimer>
+
+#include <cstdio>
 
 namespace {
 
@@ -42,40 +43,41 @@ int main(int argc, char* argv[]) {
     QTemporaryDir temp;
     const auto path = temp.filePath(QStringLiteral("lightplay-ci-tone.wav"));
     if (!temp.isValid() || !writeFixture(path)) {
-        qCritical() << "Could not write the test WAV file";
+        std::fputs("Could not write the test WAV file\n", stderr);
         return 1;
     }
 
     lightplay::player::MpvPlayer player;
     QString error;
     if (!player.initialise(0, &error)) {
-        qCritical().noquote() << error;
+        std::fprintf(stderr, "%s\n", qPrintable(error));
         return 2;
     }
     bool loaded = false;
-    bool foundAudio = false;
     QObject::connect(&player, &lightplay::player::MpvPlayer::fileLoaded,
-                     &app, [&player, &loaded, &foundAudio] {
+                     &app, [&loaded] {
         loaded = true;
-        for (const auto& track : player.tracks()) {
-            if (track.type == QStringLiteral("audio") && track.selected) {
-                foundAudio = true;
-            }
-        }
+        std::fputs("libmpv emitted fileLoaded\n", stderr);
     });
     QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
-                     &app, [&app, &player, &loaded, &foundAudio](double seconds) {
+                     &app, [&app, &player, &loaded](double seconds) {
         const double duration = player.durationSeconds();
-        if (loaded && foundAudio && duration > 3.9 && duration < 4.1 &&
-            seconds >= 0.5 && seconds <= duration) {
-            qInfo() << "libmpv loaded and played local audio:" << seconds << "s of"
-                    << duration << "s";
-            app.exit(0);
+        if (!loaded || seconds < 0.5 || seconds > duration ||
+            duration <= 3.9 || duration >= 4.1) {
+            return;
+        }
+        // Query track state after initial file/filter reconfiguration.
+        for (const auto& track : player.tracks()) {
+            if (track.type == QStringLiteral("audio") && track.selected) {
+                std::fprintf(stderr, "libmpv advanced to %.3f / %.3f s\n", seconds, duration);
+                app.exit(0);
+                return;
+            }
         }
     });
     QObject::connect(&player, &lightplay::player::MpvPlayer::errorOccurred,
                      &app, [&app](const QString& message) {
-        qCritical().noquote() << message;
+        std::fprintf(stderr, "%s\n", qPrintable(message));
         app.exit(3);
     });
 
@@ -84,11 +86,17 @@ int main(int argc, char* argv[]) {
             app.exit(3);
         }
     });
-    QTimer::singleShot(15000, &app, [&app, &player, &loaded, &foundAudio] {
-        qCritical() << "Playback did not advance: loaded=" << loaded
-                    << "selectedAudio=" << foundAudio
-                    << "duration=" << player.durationSeconds()
-                    << "position=" << player.positionSeconds();
+    QTimer::singleShot(15000, &app, [&app, &player, &loaded] {
+        const auto tracks = player.tracks();
+        std::fprintf(stderr,
+                     "Playback smoke timeout: loaded=%d paused=%d duration=%.3f position=%.3f tracks=%lld\n",
+                     loaded ? 1 : 0, player.isPaused() ? 1 : 0,
+                     player.durationSeconds(), player.positionSeconds(),
+                     static_cast<long long>(tracks.size()));
+        for (const auto& track : tracks) {
+            std::fprintf(stderr, "track: type=%s id=%d selected=%d\n",
+                         qPrintable(track.type), track.id, track.selected ? 1 : 0);
+        }
         app.exit(4);
     });
     return app.exec();
