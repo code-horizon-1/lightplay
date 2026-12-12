@@ -81,7 +81,7 @@ bool verifyWav(const QString& path, double db, double volume) {
                          db, volume, peak, expected, quietPeak);
             return peak <= expected + 4 && peak >= expected - 32 &&
                    (volume == 100.0 ? (quietPeak >= 124 && quietPeak <= 132)
-                                    : (quietPeak > 0 && quietPeak <= expected));
+                                    : (quietPeak >= 277 && quietPeak <= 285));
         }
         pos = start + size + size % 2;
     }
