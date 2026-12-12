@@ -12,6 +12,7 @@
 #include "lightplay/audio/downmix.hpp"
 #include "lightplay/audio/equalizer.hpp"
 #include "lightplay/audio/limiter.hpp"
+#include "lightplay/audio/lavfi_ceiling.hpp"
 #include "lightplay/audio/loudness.hpp"
 #include "lightplay/waveform/peaks.hpp"
 #include "test_harness.hpp"
@@ -89,6 +90,21 @@ double interpolatedPeakChannel(const std::vector<float>& pcm, std::size_t channe
         }
     }
     return peak;
+}
+
+LP_TEST(lavfi_ceiling_covers_every_slider_position) {
+    for (int tenth = -600; tenth <= 0; ++tenth) {
+        const double db = tenth / 10.0;
+        const auto p = lightplay::audio::lavfiCeiling(db);
+        LP_CHECK(p.limit >= 0.0625 && p.limit <= 1.0);
+        LP_CHECK(p.inputGain >= 1.0 && p.inputGain <= 64.0);
+        LP_CHECK(p.outputGain >= 0.015625 && p.outputGain <= 1.0);
+        LP_CHECK_NEAR(p.inputGain * p.outputGain, 1.0, 1e-12);
+        LP_CHECK_NEAR(p.limit * p.outputGain, dbToLinear(db), 1e-12);
+    }
+    const auto bad = lightplay::audio::lavfiCeiling(
+        std::numeric_limits<double>::quiet_NaN());
+    LP_CHECK_NEAR(bad.limit, dbToLinear(-12.0), 1e-12);
 }
 
 LP_TEST(encode_job_presets_trim_merge_gif_validation) {
