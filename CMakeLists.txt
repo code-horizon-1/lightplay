@@ -125,6 +125,46 @@ if(LIGHTPLAY_BUILD_UI)
             target_compile_definitions(LightPlay PRIVATE LIGHTPLAY_WITH_LIBMPV=1)
         endif()
         lightplay_enable_warnings(LightPlay)
+        # The Windows CI workflow verifies and unpacks its bundled libmpv
+        # before configure. Test real decode and event delivery without
+        # requiring a desktop, GPU, or physical audio device on the runner.
+        if(WIN32 AND LIGHTPLAY_BUILD_TESTS AND LIGHTPLAY_WITH_LIBMPV)
+            set(LIGHTPLAY_SMOKE_MPV_DLL "" CACHE FILEPATH
+                "Path to a verified, standalone libmpv-2.dll for playback smoke testing")
+            set(_lightplay_smoke_dll "${LIGHTPLAY_SMOKE_MPV_DLL}")
+            if(NOT _lightplay_smoke_dll AND "$ENV{GITHUB_ACTIONS}" STREQUAL "true")
+                file(GLOB_RECURSE _lightplay_ci_mpv LIST_DIRECTORIES FALSE
+                    "$ENV{GITHUB_WORKSPACE}/mpv-dev/libmpv-2.dll")
+                list(LENGTH _lightplay_ci_mpv _lightplay_ci_mpv_count)
+                if(NOT _lightplay_ci_mpv_count EQUAL 1)
+                    message(FATAL_ERROR "Expected exactly one verified CI libmpv-2.dll")
+                endif()
+                list(GET _lightplay_ci_mpv 0 _lightplay_smoke_dll)
+            endif()
+            if(_lightplay_smoke_dll)
+                add_executable(lightplay_playback_smoke
+                    tests/test_mpv_playback.cpp
+                    src/player/mpv_player.cpp)
+                set_target_properties(lightplay_playback_smoke PROPERTIES
+                    AUTOMOC ON
+                    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/playback-smoke")
+                target_include_directories(lightplay_playback_smoke PRIVATE src)
+                target_compile_definitions(lightplay_playback_smoke PRIVATE
+                    LIGHTPLAY_WITH_LIBMPV=1 LIGHTPLAY_HEADLESS_SMOKE=1)
+                target_link_libraries(lightplay_playback_smoke PRIVATE
+                    LightPlay::core Qt6::Core)
+                lightplay_enable_warnings(lightplay_playback_smoke)
+                add_dependencies(lightplay_playback_smoke LightPlay)
+                add_custom_command(TARGET lightplay_playback_smoke POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${_lightplay_smoke_dll}"
+                        "$<TARGET_FILE_DIR:lightplay_playback_smoke>/libmpv-2.dll"
+                    VERBATIM)
+                add_test(NAME lightplay_mpv_local_playback
+                    COMMAND lightplay_playback_smoke)
+                set_tests_properties(lightplay_mpv_local_playback PROPERTIES TIMEOUT 25)
+            endif()
+        endif()
         if(WIN32)
             target_link_libraries(LightPlay PRIVATE dbghelp)
             # Explorer thumbnail provider: separate COM DLL, loaded by
