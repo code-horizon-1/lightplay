@@ -18,7 +18,7 @@
 
 namespace {
 
-bool writeFixture(const QString& path, bool measure = false, bool liveChange = false) {
+bool writeFixture(const QString& path, bool measure = false, bool liveChange = false, bool intersample = false) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         return false;
@@ -42,7 +42,9 @@ bool writeFixture(const QString& path, bool measure = false, bool liveChange = f
             ? (i >= (liveChange ? 3U : 1U) * sampleRate &&
                i < (liveChange ? 5U : 3U) * sampleRate ? qint16{29000} : qint16{128})
             : qint16{1024};
-        wav << (i % 20 < 10 ? peak : static_cast<qint16>(-peak));
+        // Each (+,+,-,-) cycle is a 12 kHz tone sampled halfway between peaks.
+        const bool positive = intersample ? i % 4 < 2 : i % 20 < 10;
+        wav << (positive ? peak : static_cast<qint16>(-peak));
     }
     return file.flush() && wav.status() == QDataStream::Ok && file.error() == QFile::NoError;
 }
@@ -109,11 +111,13 @@ bool verifyWav(const QString& path, double db, double volume, bool liveChange) {
     return false;
 }
 
-int measureOutput(QCoreApplication& app, double db, double volume, bool liveChange = false) {
+int measureOutput(QCoreApplication& app, double db, double volume, bool liveChange = false,
+                  const QString& diagnosticCapture = QString()) {
+    const bool diagnostic = !diagnosticCapture.isEmpty();
     QTemporaryDir temp;
     const auto source = temp.filePath(QStringLiteral("ceiling-input.wav"));
     const auto capture = temp.filePath(QStringLiteral("ceiling-output.wav"));
-    if (!temp.isValid() || !writeFixture(source, true, liveChange))
+    if (!temp.isValid() || !writeFixture(source, true, liveChange, diagnostic))
         return 1;
 
     bool switched = false;
@@ -163,6 +167,10 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
         std::fprintf(stderr, "No live volume change before loud interval (last position %.3f)\n", lastPosition);
         return 7;
     }
+    if (diagnostic) {
+        // Keep synthetic output for the independent meter; never overwrite a file.
+        return QFile::copy(capture, diagnosticCapture) ? 0 : 8;
+    }
     return verifyWav(capture, db, volume, liveChange) ? 0 : 6;
 }
 
@@ -170,6 +178,21 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
+    const auto args = app.arguments();
+    if (args.size() == 6 && args.at(1) == QStringLiteral("--capture-true-peak")) {
+        bool valid = false;
+        const double db = args.at(2).toDouble(&valid);
+        if (!valid || (db != -30.0 && db != -12.0) ||
+            (args.at(3) != QStringLiteral("100") && args.at(3) != QStringLiteral("130")) ||
+            (args.at(4) != QStringLiteral("fixed") && args.at(4) != QStringLiteral("live")) ||
+            args.at(5).isEmpty())
+            return 1;
+        const auto volume = args.at(3).toDouble();
+        const bool live = args.at(4) == QStringLiteral("live");
+        if (live && volume != 130.0)
+            return 1;
+        return measureOutput(app, db, volume, live, args.at(5));
+    }
     if ((app.arguments().size() == 3 || app.arguments().size() == 4) &&
         app.arguments().at(1) == QStringLiteral("--measure-ceiling")) {
         bool valid = false;
