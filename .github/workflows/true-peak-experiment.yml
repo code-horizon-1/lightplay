@@ -69,3 +69,7 @@ jobs:
           LIGHTPLAY_TEST_OVERSAMPLED_CEILING: '1'
         run: |
           python tools/experiments/measure-true-peak-stereo.py build/playback-smoke/Release/lightplay_playback_smoke.exe
+      - name: Compare filter resource cost through Windows playback
+        shell: pwsh
+        run: |
+          python tools/experiments/benchmark-ceiling-windows.py build/playback-smoke/Release/lightplay_playback_smoke.exe

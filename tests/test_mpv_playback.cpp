@@ -15,6 +15,13 @@
 #include <cstdlib>
 
 #include <cstdio>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
 
 namespace {
 
@@ -129,14 +136,35 @@ bool verifyWav(const QString& path, double db, double volume, bool liveChange) {
     return false;
 }
 
+#ifdef Q_OS_WIN
+bool reportBenchmarkUsage() {
+    FILETIME started{}, exited{}, kernel{}, user{};
+    PROCESS_MEMORY_COUNTERS memory{};
+    memory.cb = static_cast<DWORD>(sizeof(memory));
+    const auto self = GetCurrentProcess();
+    if (!GetProcessTimes(self, &started, &exited, &kernel, &user) ||
+        !K32GetProcessMemoryInfo(self, &memory, memory.cb))
+        return false;
+    const auto ticks = [](FILETIME value) {
+        return (static_cast<quint64>(value.dwHighDateTime) << 32U) | value.dwLowDateTime;
+    };
+    const double cpuSeconds = static_cast<double>(ticks(kernel) + ticks(user)) / 10000000.0;
+    std::fprintf(stderr, "LIGHTPLAY_BENCH cpu_s=%.6f peak_working_set=%llu\n",
+                 cpuSeconds, static_cast<unsigned long long>(memory.PeakWorkingSetSize));
+    return true;
+}
+#endif
+
 int measureOutput(QCoreApplication& app, double db, double volume, bool liveChange = false,
                   const QString& diagnosticCapture = QString(), quint32 diagnosticRate = 48000U,
-                  const QString& stereoFixture = {}) {
+                  const QString& stereoFixture = {}, const QString& benchmarkInput = {}) {
+    const bool benchmark = !benchmarkInput.isEmpty();
     const bool diagnostic = !diagnosticCapture.isEmpty();
     QTemporaryDir temp;
-    const auto source = temp.filePath(QStringLiteral("ceiling-input.wav"));
+    const auto source = benchmark ? benchmarkInput : temp.filePath(QStringLiteral("ceiling-input.wav"));
     const auto capture = temp.filePath(QStringLiteral("ceiling-output.wav"));
-    if (!temp.isValid() || !writeFixture(source, true, liveChange, diagnostic, diagnosticRate, stereoFixture))
+    if (!temp.isValid() || (!benchmark &&
+        !writeFixture(source, true, liveChange, diagnostic, diagnosticRate, stereoFixture)))
         return 1;
 
     bool switched = false;
@@ -179,11 +207,15 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
             if (!player.openFile(source))
                 app.exit(3);
         });
-        QTimer::singleShot(15000, &player, [&app] { app.exit(4); });
+        QTimer::singleShot(benchmark ? 50000 : 15000, &player, [&app] { app.exit(4); });
         const int result = app.exec();
         if (result != 0)
             return result;
     } // Destroy libmpv before opening its finalized WAV output.
+#ifdef Q_OS_WIN
+    if (benchmark && !reportBenchmarkUsage())
+        return 9;
+#endif
     if (liveChange && !switched) {
         std::fprintf(stderr, "No live volume change before loud interval (last position %.3f)\n", lastPosition);
         return 7;
@@ -200,6 +232,17 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
+#ifdef Q_OS_WIN
+    if (args.size() == 5 && args.at(1) == QStringLiteral("--benchmark-ceiling")) {
+        bool validRate = false;
+        const auto rate = args.at(4).toUInt(&validRate);
+        if (!validRate || (rate != 48000U && rate != 96000U) ||
+            args.at(2).isEmpty() || args.at(3).isEmpty())
+            return 1;
+        return measureOutput(app, -30.0, 100.0, false, args.at(3), rate,
+                             QStringLiteral("benchmark"), args.at(2));
+    }
+#endif
     if ((args.size() == 6 || args.size() == 8) && args.at(1) == QStringLiteral("--capture-true-peak")) {
         bool valid = false;
         const double db = args.at(2).toDouble(&valid);
