@@ -1231,3 +1231,38 @@ int main(int argc, char** argv) {
     }
     return lp_test::runAll();
 }
+
+LP_TEST(limiter_recovers_quiet_audio_after_sustained_plateau) {
+    using lightplay::audio::TruePeakLimiter;
+    constexpr float quiet = 128.0f / 32768.0f;
+    constexpr float loud = 29000.0f / 32768.0f;
+    constexpr float boosted = 1.3f * 1.3f * 1.3f;
+    for (const int rate : {44100, 48000, 96000}) {
+        for (const double db : {-30.0, -24.0, -12.0}) {
+            for (const bool square : {false, true}) {
+                TruePeakLimiter limiter({static_cast<double>(rate), 1, db, 0.0, 5.0, 120.0});
+                std::vector<float> pcm(static_cast<std::size_t>(rate) * 4U);
+                for (std::size_t i = 0; i < pcm.size(); ++i) {
+                    const double seconds = static_cast<double>(i) / rate;
+                    const bool plateau = seconds >= 1.0 && seconds < 2.5;
+                    const float sign = (plateau && !square) || (i % 20 < 10) ? 1.0f : -1.0f;
+                    pcm[i] = sign * (plateau ? loud : quiet) * (seconds >= 0.6 ? boosted : 1.0f);
+                }
+                for (std::size_t i = 0; i < pcm.size(); i += 257U) {
+                    limiter.process(pcm.data() + i, std::min<std::size_t>(257U, pcm.size() - i));
+                }
+                const auto peak = [&](double from, double to) {
+                    float result = 0.0f;
+                    for (auto i = static_cast<std::size_t>(rate * from);
+                         i < static_cast<std::size_t>(rate * to); ++i)
+                        result = std::max(result, std::abs(pcm[i]));
+                    return result;
+                };
+                LP_CHECK_NEAR(peak(0.2, 0.4), quiet, 2e-6);
+                LP_CHECK_NEAR(peak(0.8, 0.9), quiet * boosted, 2e-6);
+                LP_CHECK_NEAR(peak(3.4, 3.8), quiet * boosted, 2e-5);
+                LP_CHECK(peak(0.0, 4.0) <= limiter.effectiveCeilingLinear() + 2e-7);
+            }
+        }
+    }
+}

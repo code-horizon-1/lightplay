@@ -10,6 +10,7 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 
@@ -17,7 +18,7 @@
 
 namespace {
 
-bool writeFixture(const QString& path, bool measure = false) {
+bool writeFixture(const QString& path, bool measure = false, bool liveChange = false) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         return false;
@@ -26,7 +27,7 @@ bool writeFixture(const QString& path, bool measure = false) {
     wav.setByteOrder(QDataStream::LittleEndian);
 
     const quint32 sampleRate = measure ? 48000U : 8000U;
-    const quint32 sampleCount = sampleRate * 4U;
+    const quint32 sampleCount = sampleRate * (liveChange ? 6U : 4U);
     const quint32 dataBytes = sampleCount * 2U;
     wav.writeRawData("RIFF", 4);
     wav << quint32{36 + dataBytes};
@@ -38,14 +39,15 @@ bool writeFixture(const QString& path, bool measure = false) {
     for (quint32 i = 0; i < sampleCount; ++i) {
         // Nonzero, low-amplitude tone, synthetic and copyright-free.
         const qint16 peak = measure
-            ? (i >= sampleRate && i < 3U * sampleRate ? qint16{29000} : qint16{128})
+            ? (i >= (liveChange ? 3U : 1U) * sampleRate &&
+               i < (liveChange ? 5U : 3U) * sampleRate ? qint16{29000} : qint16{128})
             : qint16{1024};
         wav << (i % 20 < 10 ? peak : static_cast<qint16>(-peak));
     }
     return file.flush() && wav.status() == QDataStream::Ok && file.error() == QFile::NoError;
 }
 
-bool verifyWav(const QString& path, double db) {
+bool verifyWav(const QString& path, double db, double volume, bool liveChange) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() > 1000000)
         return false;
@@ -69,34 +71,57 @@ bool verifyWav(const QString& path, double db) {
         } else if (id == "data" && pcm && size >= 3 * 48000 * 2) {
             int peak = 0;
             int quietPeak = 0;
+            int boostedQuietPeak = 0;
+            // Diagnose slider gain separately from limiter release after loud audio.
+            std::array<int, 24> quarterSecondPeaks{};
             for (qsizetype offset = 0; offset + 1 < size; offset += 2) {
                 const int magnitude = std::abs(static_cast<int>(
                     qFromLittleEndian<qint16>(data + start + offset)));
                 peak = std::max(peak, magnitude);
-                if (offset >= 4800 * 2 && offset < 38400 * 2)
+                const auto bucket = static_cast<std::size_t>(offset / (12000 * 2));
+                if (liveChange && bucket < quarterSecondPeaks.size())
+                    quarterSecondPeaks[bucket] = std::max(quarterSecondPeaks[bucket], magnitude);
+                if (offset >= 4800 * 2 && offset < (liveChange ? 14400 : 38400) * 2)
                     quietPeak = std::max(quietPeak, magnitude);
+                if (offset >= 259200 * 2 && offset < 278400 * 2)
+                    boostedQuietPeak = std::max(boostedQuietPeak, magnitude);
             }
             const int expected = static_cast<int>(32768.0 * std::pow(10.0, db / 20.0));
-            std::fprintf(stderr, "PCM sample peak at %.1f dB: %d (target %d); quiet peak: %d\n",
-                         db, peak, expected, quietPeak);
+            std::fprintf(stderr, "PCM peak at %.1f dB, volume %.0f%%: %d (target %d); quiet peak: %d\n",
+                         db, volume, peak, expected, quietPeak);
+            if (liveChange) {
+                std::fprintf(stderr, "Live 100%% -> 130%%: quiet before=%d after=%d\n",
+                             quietPeak, boostedQuietPeak);
+                std::fputs("Quarter-second PCM peaks:", stderr);
+                for (const int bucketPeak : quarterSecondPeaks)
+                    std::fprintf(stderr, " %d", bucketPeak);
+                std::fputc('\n', stderr);
+                return size >= 278400 * 2 && peak <= expected + 4 && peak >= expected - 32 &&
+                       quietPeak >= 124 && quietPeak <= 132 &&
+                       boostedQuietPeak >= 277 && boostedQuietPeak <= 285;
+            }
             return peak <= expected + 4 && peak >= expected - 32 &&
-                   quietPeak >= 124 && quietPeak <= 132;
+                   (volume == 100.0 ? (quietPeak >= 124 && quietPeak <= 132)
+                                    : (quietPeak >= 277 && quietPeak <= 285));
         }
         pos = start + size + size % 2;
     }
     return false;
 }
 
-int measureOutput(QCoreApplication& app, double db) {
+int measureOutput(QCoreApplication& app, double db, double volume, bool liveChange = false) {
     QTemporaryDir temp;
     const auto source = temp.filePath(QStringLiteral("ceiling-input.wav"));
     const auto capture = temp.filePath(QStringLiteral("ceiling-output.wav"));
-    if (!temp.isValid() || !writeFixture(source, true))
+    if (!temp.isValid() || !writeFixture(source, true, liveChange))
         return 1;
 
+    bool switched = false;
+    double lastPosition = -1.0;
     {
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
+        player.setProperty("lightplay-smoke-paced-pcm", QVariant(liveChange));
         QString error;
         if (!player.initialise(0, &error)) {
             std::fprintf(stderr, "%s\n", qPrintable(error));
@@ -106,7 +131,18 @@ int measureOutput(QCoreApplication& app, double db) {
         audio.ceilingEnabled = true;
         audio.ceilingDb = db;
         player.applyAudioSettings(audio);
-        player.setVolumePercent(100.0);
+        player.setVolumePercent(liveChange ? 100.0 : volume);
+        if (liveChange) {
+            QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
+                             &app, [&player, &switched, &lastPosition, volume](double seconds) {
+                lastPosition = seconds;
+                if (!switched && seconds >= 0.65 && seconds < 2.5) {
+                    switched = true;
+                    std::fprintf(stderr, "Switching volume at playback position %.3f s\n", seconds);
+                    player.setVolumePercent(volume);
+                }
+            });
+        }
         QObject::connect(&player, &lightplay::player::MpvPlayer::playbackFinished,
                          &app, [&app] { app.exit(0); });
         QObject::connect(&player, &lightplay::player::MpvPlayer::errorOccurred,
@@ -123,18 +159,31 @@ int measureOutput(QCoreApplication& app, double db) {
         if (result != 0)
             return result;
     } // Destroy libmpv before opening its finalized WAV output.
-    return verifyWav(capture, db) ? 0 : 6;
+    if (liveChange && !switched) {
+        std::fprintf(stderr, "No live volume change before loud interval (last position %.3f)\n", lastPosition);
+        return 7;
+    }
+    return verifyWav(capture, db, volume, liveChange) ? 0 : 6;
 }
 
 } // namespace
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
-    if (app.arguments().size() == 3 &&
+    if ((app.arguments().size() == 3 || app.arguments().size() == 4) &&
         app.arguments().at(1) == QStringLiteral("--measure-ceiling")) {
         bool valid = false;
         const double db = app.arguments().at(2).toDouble(&valid);
-        return valid && db >= -30.0 && db <= -3.0 ? measureOutput(app, db) : 1;
+        bool validVolume = true;
+        const double volume = app.arguments().size() == 4
+            ? app.arguments().at(3).toDouble(&validVolume) : 100.0;
+        if (!valid || !validVolume || db < -30.0 || db > -3.0 ||
+            (volume != 100.0 && volume != 130.0))
+            return 1;
+        const int fixedResult = measureOutput(app, db, volume);
+        if (fixedResult != 0 || volume != 130.0)
+            return fixedResult;
+        return measureOutput(app, db, volume, true);
     }
     QTemporaryDir temp;
     const auto path = temp.filePath(QStringLiteral("lightplay-ci-tone.wav"));
