@@ -18,7 +18,8 @@
 
 namespace {
 
-bool writeFixture(const QString& path, bool measure = false, bool liveChange = false, bool intersample = false) {
+bool writeFixture(const QString& path, bool measure = false, bool liveChange = false, bool intersample = false, quint32 diagnosticRate = 48000U,
+                  const QString& stereoFixture = {}) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         return false;
@@ -26,14 +27,16 @@ bool writeFixture(const QString& path, bool measure = false, bool liveChange = f
     QDataStream wav(&file);
     wav.setByteOrder(QDataStream::LittleEndian);
 
-    const quint32 sampleRate = measure ? 48000U : 8000U;
+    const quint32 sampleRate = measure ? diagnosticRate : 8000U;
+    const quint16 channels = stereoFixture.isEmpty() ? quint16{1} : quint16{2};
+    const quint16 blockAlign = static_cast<quint16>(channels * 2U);
     const quint32 sampleCount = sampleRate * (liveChange ? 6U : 4U);
-    const quint32 dataBytes = sampleCount * 2U;
+    const quint32 dataBytes = sampleCount * blockAlign;
     wav.writeRawData("RIFF", 4);
     wav << quint32{36 + dataBytes};
     wav.writeRawData("WAVEfmt ", 8);
-    wav << quint32{16} << quint16{1} << quint16{1}
-        << sampleRate << quint32{sampleRate * 2} << quint16{2} << quint16{16};
+    wav << quint32{16} << quint16{1} << channels
+        << sampleRate << quint32{sampleRate * blockAlign} << blockAlign << quint16{16};
     wav.writeRawData("data", 4);
     wav << dataBytes;
     for (quint32 i = 0; i < sampleCount; ++i) {
@@ -44,7 +47,22 @@ bool writeFixture(const QString& path, bool measure = false, bool liveChange = f
             : qint16{1024};
         // Each (+,+,-,-) cycle is a 12 kHz tone sampled halfway between peaks.
         const bool positive = intersample ? i % 4 < 2 : i % 20 < 10;
-        wav << (positive ? peak : static_cast<qint16>(-peak));
+        if (channels == 1) {
+            wav << (positive ? peak : static_cast<qint16>(-peak));
+        } else if (peak == qint16{128} || stereoFixture == QStringLiteral("quarter")) {
+            const qint16 right = peak == qint16{128} ? qint16{96} : qint16{24000};
+            wav << (positive ? peak : static_cast<qint16>(-peak))
+                << ((i + 1U) % 4U < 2U ? right : static_cast<qint16>(-right));
+        } else {
+            // Different frequencies and phases in the two channels exercise
+            // stereo linking without depending on copyrighted media.
+            constexpr double tau = 6.2831853071795864769;
+            const double n = static_cast<double>(i);
+            const double l = 14000.0 * (std::sin(tau * 0.107 * n) + std::cos(tau * 0.377 * n));
+            const double r = 13500.0 * (std::sin(tau * 0.181 * n + 0.5) + std::cos(tau * 0.403 * n));
+            wav << static_cast<qint16>(std::lround(l))
+                << static_cast<qint16>(std::lround(r));
+        }
     }
     return file.flush() && wav.status() == QDataStream::Ok && file.error() == QFile::NoError;
 }
@@ -112,12 +130,13 @@ bool verifyWav(const QString& path, double db, double volume, bool liveChange) {
 }
 
 int measureOutput(QCoreApplication& app, double db, double volume, bool liveChange = false,
-                  const QString& diagnosticCapture = QString()) {
+                  const QString& diagnosticCapture = QString(), quint32 diagnosticRate = 48000U,
+                  const QString& stereoFixture = {}) {
     const bool diagnostic = !diagnosticCapture.isEmpty();
     QTemporaryDir temp;
     const auto source = temp.filePath(QStringLiteral("ceiling-input.wav"));
     const auto capture = temp.filePath(QStringLiteral("ceiling-output.wav"));
-    if (!temp.isValid() || !writeFixture(source, true, liveChange, diagnostic))
+    if (!temp.isValid() || !writeFixture(source, true, liveChange, diagnostic, diagnosticRate, stereoFixture))
         return 1;
 
     bool switched = false;
@@ -126,6 +145,8 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
         player.setProperty("lightplay-smoke-paced-pcm", QVariant(liveChange));
+        player.setProperty("lightplay-smoke-pcm-rate", QVariant(diagnosticRate));
+        player.setProperty("lightplay-smoke-pcm-stereo", QVariant(!stereoFixture.isEmpty()));
         QString error;
         if (!player.initialise(0, &error)) {
             std::fprintf(stderr, "%s\n", qPrintable(error));
@@ -179,7 +200,7 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
-    if (args.size() == 6 && args.at(1) == QStringLiteral("--capture-true-peak")) {
+    if ((args.size() == 6 || args.size() == 8) && args.at(1) == QStringLiteral("--capture-true-peak")) {
         bool valid = false;
         const double db = args.at(2).toDouble(&valid);
         if (!valid || (db != -30.0 && db != -12.0) ||
@@ -191,7 +212,15 @@ int main(int argc, char* argv[]) {
         const bool live = args.at(4) == QStringLiteral("live");
         if (live && volume != 130.0)
             return 1;
-        return measureOutput(app, db, volume, live, args.at(5));
+        if (args.size() == 6)
+            return measureOutput(app, db, volume, live, args.at(5));
+        bool validRate = false;
+        const auto rate = args.at(6).toUInt(&validRate);
+        const auto fixture = args.at(7);
+        if (!validRate || (rate != 44100U && rate != 48000U && rate != 96000U) ||
+            (fixture != QStringLiteral("quarter") && fixture != QStringLiteral("mixed")))
+            return 1;
+        return measureOutput(app, db, volume, live, args.at(5), rate, fixture);
     }
     if ((app.arguments().size() == 3 || app.arguments().size() == 4) &&
         app.arguments().at(1) == QStringLiteral("--measure-ceiling")) {

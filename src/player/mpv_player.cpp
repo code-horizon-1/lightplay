@@ -154,6 +154,9 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
     setOption("msg-level", "all=warn");
     // Only the test binary can direct playback into a temporary PCM file.
     const auto capturePath = property("lightplay-smoke-pcm-path").toString().toUtf8();
+    const auto requestedRate = property("lightplay-smoke-pcm-rate").toUInt();
+    const auto captureRate = QByteArray::number(requestedRate == 0U ? 48000U : requestedRate);
+    const bool captureStereo = property("lightplay-smoke-pcm-stereo").toBool();
     const bool audioOutputReady = capturePath.isEmpty()
         ? setOption("ao", "null")
         : (setOption("ao", "pcm") &&
@@ -161,8 +164,8 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
            setOption("ao-pcm-waveheader", "yes") &&
            setOption("ao-pcm-append", "no") &&
            setOption("audio-format", "s16") &&
-           setOption("audio-samplerate", "48000") &&
-           setOption("audio-channels", "mono"));
+           setOption("audio-samplerate", captureRate.constData()) &&
+           setOption("audio-channels", captureStereo ? "stereo" : "mono"));
     if (!setOption("vo", "null") || !audioOutputReady ||
         !setOption("hwdec", "no")) {
         if (errorOut != nullptr) {
@@ -399,15 +402,18 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     filters << QStringLiteral("volume=volume=%1")
                    .arg(filterGain(ridingGainDb_), 0, 'g', 16);
     if (settings.ceilingEnabled) {
-        // Experiment only: verify reconstructed peaks at the final 48 kHz PCM
-        // sink. The normal application never enables this graph.
+        // Experiment only: verify peaks at the final PCM sink after resampling
+        // back to that test sink rate. The normal app never enables this.
 #ifdef LIGHTPLAY_HEADLESS_SMOKE
         const bool oversampled = qEnvironmentVariableIntValue("LIGHTPLAY_TEST_OVERSAMPLED_CEILING") == 1;
+        const auto requestedRate = property("lightplay-smoke-pcm-rate").toUInt();
+        const auto diagnosticRate = requestedRate == 0U ? 48000U : requestedRate;
 #else
         constexpr bool oversampled = false;
+        constexpr auto diagnosticRate = 48000U;
 #endif
         if (oversampled)
-            filters << QStringLiteral("aresample=192000");
+            filters << QStringLiteral("aresample=%1").arg(diagnosticRate * 4U);
         const auto ceiling = lightplay::audio::lavfiCeiling(
             settings.ceilingDb - (oversampled ? 0.35 : 0.0));
         // No automatic makeup gain. This limits sample peaks at the filter
@@ -418,7 +424,7 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
                        .arg(ceiling.inputGain, 0, 'g', 16)
                        .arg(ceiling.outputGain, 0, 'g', 16);
         if (oversampled)
-            filters << QStringLiteral("aresample=48000");
+            filters << QStringLiteral("aresample=%1").arg(diagnosticRate);
     }
     // The label belongs to mpv's wrapper, not FFmpeg's graph grammar.
     const QString chain = QStringLiteral("@ride:lavfi=[%1]").arg(filters.join(QLatin1Char(',')));

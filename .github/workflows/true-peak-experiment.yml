@@ -55,8 +55,17 @@ jobs:
       - name: Run existing digital PCM and core tests
         run: ctest --test-dir build -C Release --verbose
       - name: Measure oversampled candidate independently
+        id: mono_peak
         shell: pwsh
         env:
           LIGHTPLAY_TEST_OVERSAMPLED_CEILING: '1'
         run: |
           python tools/experiments/measure-true-peak.py build/playback-smoke/Release/lightplay_playback_smoke.exe --oversampled
+      - name: Measure stereo candidate across three rates
+        if: >-
+          !cancelled() && (steps.mono_peak.outcome == 'success' || steps.mono_peak.outcome == 'failure')
+        shell: pwsh
+        env:
+          LIGHTPLAY_TEST_OVERSAMPLED_CEILING: '1'
+        run: |
+          python tools/experiments/measure-true-peak-stereo.py build/playback-smoke/Release/lightplay_playback_smoke.exe
