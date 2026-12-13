@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Experimental downstream build. Keep the stock release pin unchanged.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+work="$(mktemp -d)"
+out="$root/experimental-mpv"
+mkdir -p "$out"
+recipe=75033c1e5b207aee88d0c44a5839331ba64dfb5d
+wrapper=4b2acbd735cb8ed6501fdcd910e152a84221163f
+export LP_MPV_COMMIT=afd386480c27e8556e9fdef503a9ca82ab754d4f
+export LP_FFMPEG_COMMIT=3166f4523bb7c31e18fdcc498d41fc5c284a21ab
+export LP_RECOVERY_PATCH="$root/vendor/ffmpeg/alimiter-recovery.patch"
+printf '%s  %s\n' 8f89fef979408ec3cddf916108fd2d59fc69769630ab33ab3d504d5195774fed "$LP_RECOVERY_PATCH" | sha256sum -c -
+fetch_pinned() {
+  local directory="$1" url="$2" sha="$3"
+  git init --quiet "$directory"
+  git -C "$directory" fetch --quiet --depth=1 "$url" "$sha"
+  git -C "$directory" checkout --quiet --detach FETCH_HEAD
+  test "$(git -C "$directory" rev-parse HEAD)" = "$sha"
+}
+fetch_pinned "$work/wrapper" https://github.com/zhongfly/mpv-winbuild.git "$wrapper"
+fetch_pinned "$work/recipe" https://github.com/shinchiro/mpv-winbuild-cmake.git "$recipe"
+cd "$work/recipe"
+git config user.name 'LightPlay candidate CI'
+git config user.email 'lightplay-ci@users.noreply.github.com'
+sed -i '/ccache_conf.in/d' CMakeLists.txt
+sed -i '/ccache/d' exec.in
+for patch in "$work/wrapper"/patch/*.patch; do
+  git -c core.hooksPath=/dev/null am --3way "$patch"
+done
+git -c core.hooksPath=/dev/null am --3way "$work/wrapper/compile-lgpl-libmpv.patch"
+export LP_LOCKFILE="$out/source-revisions.txt"
+export LP_LOCK_RECIPE="$recipe" LP_LOCK_WRAPPER="$wrapper"
+python3 - "$work/wrapper/build.sh" "$work/build.sh" <<'PY'
+from pathlib import Path
+import sys
+script = Path(sys.argv[1]).read_text()
+script = script.replace("set -x\n", "set -ex\n", 1)
+anchor = "    ninja -C $buildroot/build$bit update\n"
+if script.count(anchor) != 1:
+    raise SystemExit("Expected one upstream dependency update step")
+add = r'''
+    git -C "$srcdir/ffmpeg" fetch --depth=1 https://github.com/FFmpeg/FFmpeg.git "$LP_FFMPEG_COMMIT"
+    git -C "$srcdir/ffmpeg" checkout --detach "$LP_FFMPEG_COMMIT"
+    git -C "$srcdir/mpv" fetch --depth=1 https://github.com/mpv-player/mpv.git "$LP_MPV_COMMIT"
+    git -C "$srcdir/mpv" checkout --detach "$LP_MPV_COMMIT"
+    git -C "$srcdir/ffmpeg" apply --check "$LP_RECOVERY_PATCH"
+    git -C "$srcdir/ffmpeg" apply "$LP_RECOVERY_PATCH"
+    {
+        printf 'recipe %s\nwrapper %s\n' "$LP_LOCK_RECIPE" "$LP_LOCK_WRAPPER"
+        for d in "$srcdir"/*; do
+            if [ -e "$d/.git" ]; then
+                printf '%s %s\n' "$(basename "$d")" "$(git -C "$d" rev-parse HEAD)"
+            fi
+        done
+    } > "$LP_LOCKFILE"
+'''
+script = script.replace(anchor, anchor + add)
+# Artifact staging, not publication. No packaging-tree download.
+Path(sys.argv[2]).write_text(script)
+PY
+bash "$work/build.sh" -t 64 -c clang -s true
+test "$(git -C src_packages/mpv rev-parse HEAD)" = "$LP_MPV_COMMIT"
+test "$(git -C src_packages/ffmpeg rev-parse HEAD)" = "$LP_FFMPEG_COMMIT"
+git -C src_packages/ffmpeg apply --reverse --check "$LP_RECOVERY_PATCH"
+shopt -s nullglob
+archives=(release/mpv-dev-lgpl-x86_64-*.7z)
+test "${#archives[@]}" -eq 1
+7z x -y -o"$work/unpacked" "${archives[0]}"
+mapfile -t dlls < <(find "$work/unpacked" -name libmpv-2.dll -type f)
+test "${#dlls[@]}" -eq 1
+cp "${dlls[0]}" "$out/libmpv-2.dll"
+cp "$LP_RECOVERY_PATCH" src_packages/mpv/Copyright src_packages/ffmpeg/COPYING.LGPLv2.1 "$out/"
+(cd "$out" && sha256sum libmpv-2.dll > SHA256SUMS.txt)

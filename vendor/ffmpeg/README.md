@@ -1,0 +1,5 @@
+# FFmpeg alimiter recovery experiment
+
+This patch applies to FFmpeg commit `3166f4523bb7c31e18fdcc498d41fc5c284a21ab` in the separately built LGPL test dependency. FFmpeg remains under its upstream license; this patch is provided under LGPL-2.1-or-later. The LightPlay application license is unchanged. Corresponding input source and exact upstream recipe are referenced in `tools/experiments/build-limiter-candidate.sh`; candidate artifact includes source revisions, this patch, and upstream license notices.
+
+The stock playback binary held gain down after a sustained full-scale-like plateau at -30 dB. The experimental correction starts the configured recovery once no over-ceiling input is left in the look-ahead ring. At the FFmpeg CLI (not yet proof on Windows), the source-matched builds differ from 86 failing cases to 0 of 405 for sample ceilings and quiet-tail recovery. The existing hard PCM tests are unchanged. The separate branch-only action is not a release run; the default binary and all existing pins remain unchanged.
