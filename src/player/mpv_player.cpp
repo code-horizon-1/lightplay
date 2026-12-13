@@ -341,6 +341,13 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     }
     // EQ and effects -> riding and user gain -> ceiling limiter LAST.
     QStringList filters;
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    // The WAV writer is untimed. Pace only live-switch captures so the
+    // test can change volume after samples have actually reached the sink.
+    if (property("lightplay-smoke-paced-pcm").toBool()) {
+        filters << QStringLiteral("arealtime");
+    }
+#endif
     if (settings.eqEnabled) {
         static constexpr int kBandFreqs[10] = {31, 63, 125, 250, 500,
                                                1000, 2000, 4000, 8000, 16000};
