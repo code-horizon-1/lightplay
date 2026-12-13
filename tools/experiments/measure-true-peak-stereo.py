@@ -29,30 +29,45 @@ def read_stereo(path, rate, duration):
     return samples[::2], samples[1::2]
 
 
-def verify(executable):
+def verify(executable, converted):
     settings = ((-12, 100, "fixed"), (-30, 130, "live"))
     count, overshoots, errors = 0, 0, 0
     meter.calibrate()
     with tempfile.TemporaryDirectory() as directory:
-        for rate, fixture, (ceiling, volume, mode) in itertools.product(
-            (44100, 48000, 96000), ("quarter", "mixed", "transient"), settings
+        # mpv may add a final converter after user filters to match the sink.
+        # Force that difference only in the synthetic test; never force device rate.
+        pairs = ((44100, 48000), (48000, 44100), (48000, 96000)) if converted else (
+            (44100, 44100), (48000, 48000), (96000, 96000))
+        for (source_rate, rate), fixture, (ceiling, volume, mode) in itertools.product(
+            pairs, ("quarter", "mixed", "transient"),
+            ((-30, 130, "live"),) if converted else settings
         ):
             count += 1
             capture = Path(directory) / f"{rate}-{fixture}-{mode}.wav"
-            label = f"{rate} Hz stereo {fixture} {mode} {volume}% ceiling={ceiling}"
+            label = f"{source_rate}->{rate} Hz stereo {fixture} {mode} {volume}% ceiling={ceiling}"
             try:
-                subprocess.run([executable, "--capture-true-peak", str(ceiling), str(volume), mode,
-                                str(capture), str(rate), fixture], check=True, timeout=30)
+                args = [executable, "--capture-true-peak", str(ceiling), str(volume), mode,
+                        str(capture), str(source_rate), fixture]
+                if converted:
+                    args.append(str(rate))
+                subprocess.run(args, check=True, timeout=30)
                 audio = read_stereo(capture, rate, 6 if mode == "live" else 4)
                 results = []
                 for channel, quiet in zip(audio, (128, 96)):
                     before = max(map(abs, channel[rate // 10:3 * rate // 10]))
                     after = max(map(abs, channel[-rate // 2:-rate // 5]))
-                    expected_after = quiet * (1.3 ** 3 if mode == "live" else 1)
-                    if abs(before - quiet) > 8 or abs(after - expected_after) > 8:
-                        raise ValueError(f"quiet control mismatch before/after {before}/{after}")
+                    # For rate conversion a 1/4-rate tone can acquire intersample
+                    # values as new samples, including in the quiet sections.
+                    # The ratio between quiet windows still verifies recovery.
+                    if converted:
+                        if not quiet * 0.85 <= before <= quiet * 1.55 or abs(after - before * (1.3 ** 3)) > 9:
+                            raise ValueError(f"converted quiet gain mismatch before/after {before}/{after}")
+                    else:
+                        expected_after = quiet * (1.3 ** 3 if mode == "live" else 1)
+                        if abs(before - quiet) > 8 or abs(after - expected_after) > 8:
+                            raise ValueError(f"quiet control mismatch before/after {before}/{after}")
                     sample, tp = map(meter.db, meter.peaks(channel))
-                    if not ceiling - 10 <= sample <= ceiling + 0.30:
+                    if not ceiling - 10 <= sample <= (0.0 if converted else ceiling + 0.30):
                         raise ValueError(f"sample level outside fixture control {sample:+.3f}")
                     results.append((sample, tp, before, after))
                 worst = max(row[1] for row in results)
@@ -65,11 +80,12 @@ def verify(executable):
             except (OSError, ValueError, EOFError, wave.Error, subprocess.SubprocessError) as exc:
                 errors += 1
                 print(f"{label}: CAPTURE_OR_CONTROL_ERROR: {exc}", file=sys.stderr, flush=True)
-    print(f"Stereo true-peak summary: {count} cases; {overshoots} overshoots; {errors} capture/control errors", flush=True)
+    mode = "post-conversion" if converted else "same-rate"
+    print(f"Stereo true-peak summary ({mode}): {count} cases; {overshoots} overshoots; {errors} capture/control errors", flush=True)
     return 2 if errors else int(overshoots > 0)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: measure-true-peak-stereo.py <test-executable>")
-    raise SystemExit(verify(sys.argv[1]))
+    if len(sys.argv) != 2 and not (len(sys.argv) == 3 and sys.argv[2] == "--converted"):
+        raise SystemExit("Usage: measure-true-peak-stereo.py <test-executable> [--converted]")
+    raise SystemExit(verify(sys.argv[1], len(sys.argv) == 3))

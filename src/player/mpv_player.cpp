@@ -406,7 +406,7 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
         // back to that test sink rate. The normal app never enables this.
 #ifdef LIGHTPLAY_HEADLESS_SMOKE
         const bool oversampled = qEnvironmentVariableIntValue("LIGHTPLAY_TEST_OVERSAMPLED_CEILING") == 1;
-        const auto requestedRate = property("lightplay-smoke-pcm-rate").toUInt();
+        const auto requestedRate = property("lightplay-smoke-filter-rate").toUInt();
         const auto diagnosticRate = requestedRate == 0U ? 48000U : requestedRate;
 #else
         constexpr bool oversampled = false;

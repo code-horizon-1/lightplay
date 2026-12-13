@@ -166,7 +166,8 @@ bool reportBenchmarkUsage() {
 
 int measureOutput(QCoreApplication& app, double db, double volume, bool liveChange = false,
                   const QString& diagnosticCapture = QString(), quint32 diagnosticRate = 48000U,
-                  const QString& stereoFixture = {}, const QString& benchmarkInput = {}) {
+                  const QString& stereoFixture = {}, const QString& benchmarkInput = {},
+                  quint32 testSinkRate = 0U) {
     const bool benchmark = !benchmarkInput.isEmpty();
     const bool diagnostic = !diagnosticCapture.isEmpty();
     QTemporaryDir temp;
@@ -182,7 +183,8 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
         player.setProperty("lightplay-smoke-paced-pcm", QVariant(liveChange));
-        player.setProperty("lightplay-smoke-pcm-rate", QVariant(diagnosticRate));
+        player.setProperty("lightplay-smoke-pcm-rate", QVariant(testSinkRate == 0U ? diagnosticRate : testSinkRate));
+        player.setProperty("lightplay-smoke-filter-rate", QVariant(diagnosticRate));
         player.setProperty("lightplay-smoke-pcm-stereo", QVariant(!stereoFixture.isEmpty()));
         QString error;
         if (!player.initialise(0, &error)) {
@@ -252,7 +254,8 @@ int main(int argc, char* argv[]) {
                              QStringLiteral("benchmark"), args.at(2));
     }
 #endif
-    if ((args.size() == 6 || args.size() == 8) && args.at(1) == QStringLiteral("--capture-true-peak")) {
+    if ((args.size() == 6 || args.size() == 8 || args.size() == 9) &&
+        args.at(1) == QStringLiteral("--capture-true-peak")) {
         bool valid = false;
         const double db = args.at(2).toDouble(&valid);
         if (!valid || (db != -30.0 && db != -12.0) ||
@@ -273,7 +276,12 @@ int main(int argc, char* argv[]) {
             (fixture != QStringLiteral("quarter") && fixture != QStringLiteral("mixed") &&
              fixture != QStringLiteral("transient")))
             return 1;
-        return measureOutput(app, db, volume, live, args.at(5), rate, fixture);
+        if (args.size() == 8)
+            return measureOutput(app, db, volume, live, args.at(5), rate, fixture);
+        const auto sinkRate = args.at(8).toUInt(&validRate);
+        if (!validRate || (sinkRate != 44100U && sinkRate != 48000U && sinkRate != 96000U))
+            return 1;
+        return measureOutput(app, db, volume, live, args.at(5), rate, fixture, {}, sinkRate);
     }
     if ((app.arguments().size() == 3 || app.arguments().size() == 4) &&
         app.arguments().at(1) == QStringLiteral("--measure-ceiling")) {
