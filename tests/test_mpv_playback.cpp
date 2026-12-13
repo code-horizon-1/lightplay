@@ -60,6 +60,15 @@ bool writeFixture(const QString& path, bool measure = false, bool liveChange = f
             const qint16 right = peak == qint16{128} ? qint16{96} : qint16{24000};
             wav << (positive ? peak : static_cast<qint16>(-peak))
                 << ((i + 1U) % 4U < 2U ? right : static_cast<qint16>(-right));
+        } else if (stereoFixture == QStringLiteral("transient")) {
+            // Two asymmetrically timed short bursts per cycle, with quiet spaces.
+            const quint32 hop = sampleRate / 50U;
+            const quint32 phase = i % hop;
+            const qint16 left = phase == 0U ? qint16{30000}
+                              : phase == 1U ? qint16{-28500} : qint16{0};
+            const qint16 right = phase == hop / 3U ? qint16{-24000}
+                               : phase == hop / 3U + 1U ? qint16{29000} : qint16{0};
+            wav << left << right;
         } else {
             // Different frequencies and phases in the two channels exercise
             // stereo linking without depending on copyrighted media.
@@ -261,7 +270,8 @@ int main(int argc, char* argv[]) {
         const auto rate = args.at(6).toUInt(&validRate);
         const auto fixture = args.at(7);
         if (!validRate || (rate != 44100U && rate != 48000U && rate != 96000U) ||
-            (fixture != QStringLiteral("quarter") && fixture != QStringLiteral("mixed")))
+            (fixture != QStringLiteral("quarter") && fixture != QStringLiteral("mixed") &&
+             fixture != QStringLiteral("transient")))
             return 1;
         return measureOutput(app, db, volume, live, args.at(5), rate, fixture);
     }

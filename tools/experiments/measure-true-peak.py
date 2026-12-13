@@ -111,7 +111,11 @@ def diagnose(executable, oversampled):
                         raise ValueError(f"oversampled controls outside bounds: {db(sample):.3f} dBFS / {tp_db:.3f} dBTP")
                 elif abs(db(sample) - ceiling) > 0.30:
                     raise ValueError(f"sample cap outside control tolerance: {db(sample):.3f} dBFS")
-                result = "OVERSHOOT" if tp_db > ceiling + 0.15 else "WITHIN DIAGNOSTIC TOLERANCE"
+                # Oversampled candidate must not exceed the displayed ceiling,
+                # evaluated before display rounding. Keep old tolerance only
+                # for the legacy diagnostic, not for validating the candidate.
+                allowed_delta = 0.0 if oversampled else 0.15
+                result = "OVERSHOOT" if tp_db > ceiling + allowed_delta else "AT OR BELOW DIAGNOSTIC LIMIT"
                 overshoots += result == "OVERSHOOT"
                 print(f"{label}: sample={db(sample):+.3f} dBFS; reconstructed={tp_db:+.3f} dBTP; "
                       f"delta from ceiling={tp_db - ceiling:+.3f} dB; quiet={quiet_before}/{quiet_after}; {result}", flush=True)

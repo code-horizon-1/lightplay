@@ -35,7 +35,7 @@ def verify(executable):
     meter.calibrate()
     with tempfile.TemporaryDirectory() as directory:
         for rate, fixture, (ceiling, volume, mode) in itertools.product(
-            (44100, 48000, 96000), ("quarter", "mixed"), settings
+            (44100, 48000, 96000), ("quarter", "mixed", "transient"), settings
         ):
             count += 1
             capture = Path(directory) / f"{rate}-{fixture}-{mode}.wav"
@@ -59,9 +59,9 @@ def verify(executable):
                 if worst < ceiling - 2.0:
                     raise ValueError(f"unexpectedly low reconstructed peak: {worst:+.3f}")
                 delta = worst - ceiling
-                overshoots += delta > 0.15
+                overshoots += delta > 0.0
                 print(f"{label}: L/R={results}; worst delta={delta:+.3f} dB; "
-                      f"{'OVERSHOOT' if delta > 0.15 else 'WITHIN DIAGNOSTIC TOLERANCE'}", flush=True)
+                      f"{'OVERSHOOT' if delta > 0.0 else 'AT OR BELOW CEILING'}", flush=True)
             except (OSError, ValueError, EOFError, wave.Error, subprocess.SubprocessError) as exc:
                 errors += 1
                 print(f"{label}: CAPTURE_OR_CONTROL_ERROR: {exc}", file=sys.stderr, flush=True)

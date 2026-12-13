@@ -415,7 +415,8 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
         if (oversampled)
             filters << QStringLiteral("aresample=%1").arg(diagnosticRate * 4U);
         const auto ceiling = lightplay::audio::lavfiCeiling(
-            settings.ceilingDb - (oversampled ? 0.35 : 0.0));
+            // Reserve 0.55 dB in the limiter only; quiet signal has no global cut.
+            settings.ceilingDb - (oversampled ? 0.55 : 0.0));
         // No automatic makeup gain. This limits sample peaks at the filter
         // output; device output and inter-sample peaks are separate checks.
         filters << QStringLiteral(
