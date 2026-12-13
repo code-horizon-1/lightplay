@@ -54,7 +54,9 @@ jobs:
           cmake --build build --config Release -j
       - name: Run existing digital PCM and core tests
         run: ctest --test-dir build -C Release --verbose
-      - name: Measure intersample peaks independently
+      - name: Measure oversampled candidate independently
         shell: pwsh
+        env:
+          LIGHTPLAY_TEST_OVERSAMPLED_CEILING: '1'
         run: |
-          python tools/experiments/measure-true-peak.py build/playback-smoke/Release/lightplay_playback_smoke.exe
+          python tools/experiments/measure-true-peak.py build/playback-smoke/Release/lightplay_playback_smoke.exe --oversampled

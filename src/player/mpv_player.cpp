@@ -14,6 +14,7 @@
 #include <QStringList>
 #ifdef LIGHTPLAY_HEADLESS_SMOKE
 #include <QVariant>
+#include <QtCore/qtenvironmentvariables.h>
 #endif
 #include <algorithm>
 #include <cmath>
@@ -398,7 +399,17 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     filters << QStringLiteral("volume=volume=%1")
                    .arg(filterGain(ridingGainDb_), 0, 'g', 16);
     if (settings.ceilingEnabled) {
-        const auto ceiling = lightplay::audio::lavfiCeiling(settings.ceilingDb);
+        // Experiment only: verify reconstructed peaks at the final 48 kHz PCM
+        // sink. The normal application never enables this graph.
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+        const bool oversampled = qEnvironmentVariableIntValue("LIGHTPLAY_TEST_OVERSAMPLED_CEILING") == 1;
+#else
+        constexpr bool oversampled = false;
+#endif
+        if (oversampled)
+            filters << QStringLiteral("aresample=192000");
+        const auto ceiling = lightplay::audio::lavfiCeiling(
+            settings.ceilingDb - (oversampled ? 0.35 : 0.0));
         // No automatic makeup gain. This limits sample peaks at the filter
         // output; device output and inter-sample peaks are separate checks.
         filters << QStringLiteral(
@@ -406,6 +417,8 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
                        .arg(ceiling.limit, 0, 'g', 16)
                        .arg(ceiling.inputGain, 0, 'g', 16)
                        .arg(ceiling.outputGain, 0, 'g', 16);
+        if (oversampled)
+            filters << QStringLiteral("aresample=48000");
     }
     // The label belongs to mpv's wrapper, not FFmpeg's graph grammar.
     const QString chain = QStringLiteral("@ride:lavfi=[%1]").arg(filters.join(QLatin1Char(',')));

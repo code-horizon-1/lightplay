@@ -85,7 +85,7 @@ def read_pcm(path):
     return struct.unpack(f"<{count}h", frames)
 
 
-def diagnose(executable):
+def diagnose(executable, oversampled):
     # Controls retain the original sample-peak regression CTests separately.
     cases = [(-30, 100, "fixed"), (-30, 130, "live"), (-12, 100, "fixed"), (-12, 130, "live")]
     errors, overshoots = 0, 0
@@ -105,9 +105,12 @@ def diagnose(executable):
                 expected_quiet = 281 if mode == "live" else 128
                 if abs(quiet_before - 128) > 6 or abs(quiet_after - expected_quiet) > 6:
                     raise ValueError(f"quiet controls outside tolerance: {quiet_before=}, {quiet_after=}")
-                if abs(db(sample) - ceiling) > 0.30:
-                    raise ValueError(f"sample cap outside control tolerance: {db(sample):.3f} dBFS")
                 tp_db = db(tp)
+                if oversampled:
+                    if not ceiling - 6 <= db(sample) <= ceiling + 0.30 or tp_db < ceiling - 1.0:
+                        raise ValueError(f"oversampled controls outside bounds: {db(sample):.3f} dBFS / {tp_db:.3f} dBTP")
+                elif abs(db(sample) - ceiling) > 0.30:
+                    raise ValueError(f"sample cap outside control tolerance: {db(sample):.3f} dBFS")
                 result = "OVERSHOOT" if tp_db > ceiling + 0.15 else "WITHIN DIAGNOSTIC TOLERANCE"
                 overshoots += result == "OVERSHOOT"
                 print(f"{label}: sample={db(sample):+.3f} dBFS; reconstructed={tp_db:+.3f} dBTP; "
@@ -121,4 +124,7 @@ def diagnose(executable):
 
 if __name__ == "__main__":
     calibrate()
-    raise SystemExit(diagnose(sys.argv[1]) if len(sys.argv) == 2 else 0)
+    if len(sys.argv) > 1:
+        if len(sys.argv) != 2 and not (len(sys.argv) == 3 and sys.argv[2] == "--oversampled"):
+            raise SystemExit("Usage: measure-true-peak.py [test-executable [--oversampled]]")
+        raise SystemExit(diagnose(sys.argv[1], len(sys.argv) == 3))
