@@ -29,6 +29,14 @@ for patch in "$work/wrapper"/patch/*.patch; do
   git -c core.hooksPath=/dev/null am --3way "$patch"
 done
 git -c core.hooksPath=/dev/null am --3way "$work/wrapper/compile-lgpl-libmpv.patch"
+# libgme moved from the archived Bitbucket repository to its official GitHub home.
+# The warm upstream build already had a checkout; a clean runner cannot clone the archived URL.
+gme_recipe=packages/game-music-emu.cmake
+gme_old=https://bitbucket.org/mpyne/game-music-emu.git
+gme_new=https://github.com/libgme/game-music-emu.git
+test "$(grep -Fc "$gme_old" "$gme_recipe")" -eq 1
+sed -i "s|$gme_old|$gme_new|" "$gme_recipe"
+grep -Fq "$gme_new" "$gme_recipe"
 export LP_LOCKFILE="$out/source-revisions.txt"
 export LP_LOCK_RECIPE="$recipe" LP_LOCK_WRAPPER="$wrapper"
 python3 - "$work/wrapper/build.sh" "$work/build.sh" <<'PY'
@@ -36,6 +44,15 @@ from pathlib import Path
 import sys
 script = Path(sys.argv[1]).read_text()
 script = script.replace("set -x\n", "set -ex\n", 1)
+download = "    ninja -C $buildroot/build$bit download || true\n"
+if script.count(download) != 1:
+    raise SystemExit("Expected one upstream dependency download step")
+# On a cold runner do not spend an hour on compilers after failed source fetches.
+script = script.replace(download, r'''    if ! ninja -C "$buildroot/build$bit" download; then
+        find "$buildroot/build$bit" -name '*-download-err.log' -size +0c -exec tail -n 15 {} \;
+        exit 1
+    fi
+''')
 anchor = "    ninja -C $buildroot/build$bit update\n"
 if script.count(anchor) != 1:
     raise SystemExit("Expected one upstream dependency update step")
@@ -64,6 +81,7 @@ script = script.replace(anchor, anchor + add)
 # Artifact staging, not publication. No packaging-tree download.
 Path(sys.argv[2]).write_text(script)
 PY
+bash -n "$work/build.sh"
 bash "$work/build.sh" -t 64 -c clang -s true
 test "$(git -C src_packages/mpv rev-parse HEAD)" = "$LP_MPV_COMMIT"
 test "$(git -C src_packages/ffmpeg rev-parse HEAD^)" = "$LP_FFMPEG_COMMIT"
