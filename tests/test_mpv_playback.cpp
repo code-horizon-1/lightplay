@@ -45,7 +45,7 @@ bool writeFixture(const QString& path, bool measure = false) {
     return file.flush() && wav.status() == QDataStream::Ok && file.error() == QFile::NoError;
 }
 
-bool verifyWav(const QString& path, double db, double volume) {
+bool verifyWav(const QString& path, double db, double volume, bool liveChange) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size() > 1000000)
         return false;
@@ -69,16 +69,26 @@ bool verifyWav(const QString& path, double db, double volume) {
         } else if (id == "data" && pcm && size >= 3 * 48000 * 2) {
             int peak = 0;
             int quietPeak = 0;
+            int boostedQuietPeak = 0;
             for (qsizetype offset = 0; offset + 1 < size; offset += 2) {
                 const int magnitude = std::abs(static_cast<int>(
                     qFromLittleEndian<qint16>(data + start + offset)));
                 peak = std::max(peak, magnitude);
-                if (offset >= 4800 * 2 && offset < 38400 * 2)
+                if (offset >= 4800 * 2 && offset < (liveChange ? 14400 : 38400) * 2)
                     quietPeak = std::max(quietPeak, magnitude);
+                if (offset >= 158400 * 2 && offset < 182400 * 2)
+                    boostedQuietPeak = std::max(boostedQuietPeak, magnitude);
             }
             const int expected = static_cast<int>(32768.0 * std::pow(10.0, db / 20.0));
             std::fprintf(stderr, "PCM peak at %.1f dB, volume %.0f%%: %d (target %d); quiet peak: %d\n",
                          db, volume, peak, expected, quietPeak);
+            if (liveChange) {
+                std::fprintf(stderr, "Live 100%% -> 130%%: quiet before=%d after=%d\n",
+                             quietPeak, boostedQuietPeak);
+                return size >= 182400 * 2 && peak <= expected + 4 && peak >= expected - 32 &&
+                       quietPeak >= 124 && quietPeak <= 132 &&
+                       boostedQuietPeak >= 277 && boostedQuietPeak <= 285;
+            }
             return peak <= expected + 4 && peak >= expected - 32 &&
                    (volume == 100.0 ? (quietPeak >= 124 && quietPeak <= 132)
                                     : (quietPeak >= 277 && quietPeak <= 285));
@@ -88,13 +98,14 @@ bool verifyWav(const QString& path, double db, double volume) {
     return false;
 }
 
-int measureOutput(QCoreApplication& app, double db, double volume) {
+int measureOutput(QCoreApplication& app, double db, double volume, bool liveChange = false) {
     QTemporaryDir temp;
     const auto source = temp.filePath(QStringLiteral("ceiling-input.wav"));
     const auto capture = temp.filePath(QStringLiteral("ceiling-output.wav"));
     if (!temp.isValid() || !writeFixture(source, true))
         return 1;
 
+    bool switched = false;
     {
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
@@ -107,7 +118,16 @@ int measureOutput(QCoreApplication& app, double db, double volume) {
         audio.ceilingEnabled = true;
         audio.ceilingDb = db;
         player.applyAudioSettings(audio);
-        player.setVolumePercent(volume);
+        player.setVolumePercent(liveChange ? 100.0 : volume);
+        if (liveChange) {
+            QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
+                             &app, [&player, &switched, volume](double seconds) {
+                if (!switched && seconds >= 0.5 && seconds < 1.0) {
+                    switched = true;
+                    player.setVolumePercent(volume);
+                }
+            });
+        }
         QObject::connect(&player, &lightplay::player::MpvPlayer::playbackFinished,
                          &app, [&app] { app.exit(0); });
         QObject::connect(&player, &lightplay::player::MpvPlayer::errorOccurred,
@@ -124,7 +144,7 @@ int measureOutput(QCoreApplication& app, double db, double volume) {
         if (result != 0)
             return result;
     } // Destroy libmpv before opening its finalized WAV output.
-    return verifyWav(capture, db, volume) ? 0 : 6;
+    return (!liveChange || switched) && verifyWav(capture, db, volume, liveChange) ? 0 : 6;
 }
 
 } // namespace
@@ -138,8 +158,13 @@ int main(int argc, char* argv[]) {
         bool validVolume = true;
         const double volume = app.arguments().size() == 4
             ? app.arguments().at(3).toDouble(&validVolume) : 100.0;
-        return valid && validVolume && db >= -30.0 && db <= -3.0 &&
-            (volume == 100.0 || volume == 130.0) ? measureOutput(app, db, volume) : 1;
+        if (!valid || !validVolume || db < -30.0 || db > -3.0 ||
+            (volume != 100.0 && volume != 130.0))
+            return 1;
+        const int fixedResult = measureOutput(app, db, volume);
+        if (fixedResult != 0 || volume != 130.0)
+            return fixedResult;
+        return measureOutput(app, db, volume, true);
     }
     QTemporaryDir temp;
     const auto path = temp.filePath(QStringLiteral("lightplay-ci-tone.wav"));
