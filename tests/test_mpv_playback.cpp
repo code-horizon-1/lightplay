@@ -17,7 +17,7 @@
 
 namespace {
 
-bool writeFixture(const QString& path, bool measure = false) {
+bool writeFixture(const QString& path, bool measure = false, bool liveChange = false) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         return false;
@@ -26,7 +26,7 @@ bool writeFixture(const QString& path, bool measure = false) {
     wav.setByteOrder(QDataStream::LittleEndian);
 
     const quint32 sampleRate = measure ? 48000U : 8000U;
-    const quint32 sampleCount = sampleRate * 4U;
+    const quint32 sampleCount = sampleRate * (liveChange ? 16U : 4U);
     const quint32 dataBytes = sampleCount * 2U;
     wav.writeRawData("RIFF", 4);
     wav << quint32{36 + dataBytes};
@@ -38,7 +38,8 @@ bool writeFixture(const QString& path, bool measure = false) {
     for (quint32 i = 0; i < sampleCount; ++i) {
         // Nonzero, low-amplitude tone, synthetic and copyright-free.
         const qint16 peak = measure
-            ? (i >= sampleRate && i < 3U * sampleRate ? qint16{29000} : qint16{128})
+            ? (i >= (liveChange ? 8U : 1U) * sampleRate &&
+               i < (liveChange ? 14U : 3U) * sampleRate ? qint16{29000} : qint16{128})
             : qint16{1024};
         wav << (i % 20 < 10 ? peak : static_cast<qint16>(-peak));
     }
@@ -47,7 +48,7 @@ bool writeFixture(const QString& path, bool measure = false) {
 
 bool verifyWav(const QString& path, double db, double volume, bool liveChange) {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > 1000000)
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 1600000)
         return false;
     const QByteArray wav = file.readAll();
     if (wav.size() < 12 || wav.left(4) != "RIFF" || wav.mid(8, 4) != "WAVE")
@@ -76,7 +77,7 @@ bool verifyWav(const QString& path, double db, double volume, bool liveChange) {
                 peak = std::max(peak, magnitude);
                 if (offset >= 4800 * 2 && offset < (liveChange ? 14400 : 38400) * 2)
                     quietPeak = std::max(quietPeak, magnitude);
-                if (offset >= 158400 * 2 && offset < 182400 * 2)
+                if (offset >= 720000 * 2 && offset < 744000 * 2)
                     boostedQuietPeak = std::max(boostedQuietPeak, magnitude);
             }
             const int expected = static_cast<int>(32768.0 * std::pow(10.0, db / 20.0));
@@ -85,7 +86,7 @@ bool verifyWav(const QString& path, double db, double volume, bool liveChange) {
             if (liveChange) {
                 std::fprintf(stderr, "Live 100%% -> 130%%: quiet before=%d after=%d\n",
                              quietPeak, boostedQuietPeak);
-                return size >= 182400 * 2 && peak <= expected + 4 && peak >= expected - 32 &&
+                return size >= 744000 * 2 && peak <= expected + 4 && peak >= expected - 32 &&
                        quietPeak >= 124 && quietPeak <= 132 &&
                        boostedQuietPeak >= 277 && boostedQuietPeak <= 285;
             }
@@ -102,10 +103,11 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
     QTemporaryDir temp;
     const auto source = temp.filePath(QStringLiteral("ceiling-input.wav"));
     const auto capture = temp.filePath(QStringLiteral("ceiling-output.wav"));
-    if (!temp.isValid() || !writeFixture(source, true))
+    if (!temp.isValid() || !writeFixture(source, true, liveChange))
         return 1;
 
     bool switched = false;
+    double lastPosition = -1.0;
     {
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
@@ -121,8 +123,10 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
         player.setVolumePercent(liveChange ? 100.0 : volume);
         if (liveChange) {
             QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
-                             &app, [&player, &switched, volume](double seconds) {
-                if (!switched && seconds >= 0.5 && seconds < 1.0) {
+                             &app, [&player, &switched, &lastPosition, volume](double seconds) {
+                lastPosition = seconds;
+                // The PCM writer is untimed and can skip a short polling window.
+                if (!switched && seconds >= 0.5 && seconds < 8.0) {
                     switched = true;
                     player.setVolumePercent(volume);
                 }
@@ -144,7 +148,11 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
         if (result != 0)
             return result;
     } // Destroy libmpv before opening its finalized WAV output.
-    return (!liveChange || switched) && verifyWav(capture, db, volume, liveChange) ? 0 : 6;
+    if (liveChange && !switched) {
+        std::fprintf(stderr, "No live volume change before loud interval (last position %.3f)\n", lastPosition);
+        return 7;
+    }
+    return verifyWav(capture, db, volume, liveChange) ? 0 : 6;
 }
 
 } // namespace
