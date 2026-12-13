@@ -41,11 +41,16 @@ if script.count(anchor) != 1:
     raise SystemExit("Expected one upstream dependency update step")
 add = r'''
     git -C "$srcdir/ffmpeg" fetch --depth=1 https://github.com/FFmpeg/FFmpeg.git "$LP_FFMPEG_COMMIT"
-    git -C "$srcdir/ffmpeg" checkout --detach "$LP_FFMPEG_COMMIT"
+    git -C "$srcdir/ffmpeg" checkout -B lightplay-ci "$LP_FFMPEG_COMMIT"
     git -C "$srcdir/mpv" fetch --depth=1 https://github.com/mpv-player/mpv.git "$LP_MPV_COMMIT"
-    git -C "$srcdir/mpv" checkout --detach "$LP_MPV_COMMIT"
+    git -C "$srcdir/mpv" checkout -B lightplay-ci "$LP_MPV_COMMIT"
+    git -C "$srcdir/mpv" update-ref refs/remotes/origin/lightplay-ci "$LP_MPV_COMMIT"
+    git -C "$srcdir/mpv" branch --set-upstream-to=origin/lightplay-ci lightplay-ci
     git -C "$srcdir/ffmpeg" apply --check "$LP_RECOVERY_PATCH"
-    git -C "$srcdir/ffmpeg" apply "$LP_RECOVERY_PATCH"
+    git -C "$srcdir/ffmpeg" apply --index "$LP_RECOVERY_PATCH"
+    git -C "$srcdir/ffmpeg" -c user.name=LightPlay-CI -c user.email=lightplay-ci@users.noreply.github.com -c core.hooksPath=/dev/null commit -qm "Apply test-only alimiter recovery"
+    git -C "$srcdir/ffmpeg" update-ref refs/remotes/origin/lightplay-ci HEAD
+    git -C "$srcdir/ffmpeg" branch --set-upstream-to=origin/lightplay-ci lightplay-ci
     {
         printf 'recipe %s\nwrapper %s\n' "$LP_LOCK_RECIPE" "$LP_LOCK_WRAPPER"
         for d in "$srcdir"/*; do
@@ -61,7 +66,7 @@ Path(sys.argv[2]).write_text(script)
 PY
 bash "$work/build.sh" -t 64 -c clang -s true
 test "$(git -C src_packages/mpv rev-parse HEAD)" = "$LP_MPV_COMMIT"
-test "$(git -C src_packages/ffmpeg rev-parse HEAD)" = "$LP_FFMPEG_COMMIT"
+test "$(git -C src_packages/ffmpeg rev-parse HEAD^)" = "$LP_FFMPEG_COMMIT"
 git -C src_packages/ffmpeg apply --reverse --check "$LP_RECOVERY_PATCH"
 shopt -s nullglob
 archives=(release/mpv-dev-lgpl-x86_64-*.7z)
