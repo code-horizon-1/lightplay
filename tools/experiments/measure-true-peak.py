@@ -6,6 +6,7 @@ Reports reconstructed digital signal, not OS/codec/device or Bluetooth output.
 """
 
 import math
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -85,6 +86,13 @@ def read_pcm(path):
     return struct.unpack(f"<{count}h", frames)
 
 
+def diagnostic_env(ceiling):
+    env = os.environ.copy()
+    if env.get("LIGHTPLAY_TEST_POST_MODE") == "1":
+        env["LIGHTPLAY_TEST_POST_CEILING"] = str(-ceiling)
+    return env
+
+
 def diagnose(executable, oversampled):
     # Controls retain the original sample-peak regression CTests separately.
     cases = [(-30, 100, "fixed"), (-30, 130, "live"), (-12, 100, "fixed"), (-12, 130, "live")]
@@ -95,7 +103,7 @@ def diagnose(executable, oversampled):
             capture = Path(directory) / f"{ceiling}_{mode}.wav"
             try:
                 subprocess.run([executable, "--capture-true-peak", str(ceiling), str(volume), mode,
-                                str(capture)], check=True, timeout=25)
+                                str(capture)], check=True, timeout=25, env=diagnostic_env(ceiling))
                 pcm = read_pcm(capture)
                 if not (6 if mode == "live" else 4) * RATE - 1200 <= len(pcm) <= (6 if mode == "live" else 4) * RATE + 1200:
                     raise ValueError("capture duration outside expected bounds")

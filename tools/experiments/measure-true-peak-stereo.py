@@ -50,7 +50,7 @@ def verify(executable, converted):
                         str(capture), str(source_rate), fixture]
                 if converted:
                     args.append(str(rate))
-                subprocess.run(args, check=True, timeout=30)
+                subprocess.run(args, check=True, timeout=30, env=meter.diagnostic_env(ceiling))
                 duration = 6 if mode == "live" else 4
                 audio = read_stereo(capture, rate, duration)
                 reference = None
@@ -62,7 +62,7 @@ def verify(executable, converted):
                     reference_args = args.copy()
                     reference_args[2] = "-12"
                     reference_args[5] = str(reference_path)
-                    subprocess.run(reference_args, check=True, timeout=30)
+                    subprocess.run(reference_args, check=True, timeout=30, env=meter.diagnostic_env(-12))
                     reference = read_stereo(reference_path, rate, duration)
                 results = []
                 for ch_index, (channel, quiet) in enumerate(zip(audio, (128, 96))):

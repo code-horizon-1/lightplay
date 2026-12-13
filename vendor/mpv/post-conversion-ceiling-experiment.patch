@@ -1,0 +1,150 @@
+diff --git a/filters/f_output_chain.c b/filters/f_output_chain.c
+index e42c7a1..2198bfd 100644
+--- a/filters/f_output_chain.c
++++ b/filters/f_output_chain.c
+@@ -1,4 +1,10 @@
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++#include <libavutil/samplefmt.h>
++
+ #include "audio/aframe.h"
++#include "audio/fmt-conversion.h"
+ #include "audio/out/ao.h"
+ #include "common/global.h"
+ #include "common/msg.h"
+@@ -43,6 +49,7 @@ struct chain {
+ 
+     struct mp_user_filter *input, *output, *convert_wrapper;
+     struct mp_autoconvert *convert;
++    struct mp_user_filter *test_post_ceiling_wrapper;
+ 
+     // Enhancement-layer pair filter wrapper (tail of post_filters). NULL when
+     // no EL is paired.
+@@ -163,7 +170,7 @@ static void user_wrapper_process(struct mp_filter *f)
+     mp_assert(u->name);
+ 
+     if (!u->failed && mp_filter_has_failed(u->f)) {
+-        if (u == p->convert_wrapper) {
++        if (u == p->convert_wrapper || u == p->test_post_ceiling_wrapper) {
+             // This is a fuckup we can't ignore.
+             MP_FATAL(p, "Cannot convert decoder/filter output to any format "
+                      "supported by the output.\n");
+@@ -181,7 +188,7 @@ static void user_wrapper_process(struct mp_filter *f)
+         // if this wrapper forwarded EOF into the inner filter, that EOF may
+         // be lost. Reset filter may have discarded this frame from failed filter.
+         // Synthesize EOF so downstream doesn't stall indefinitely.
+-        if (u == p->convert_wrapper || u->in_eof) {
++        if (u == p->convert_wrapper || u == p->test_post_ceiling_wrapper || u->in_eof) {
+             if (mp_pin_in_needs_data(f->ppins[1])) {
+                 if (!u->error_eof_sent)
+                     mp_pin_in_write(f->ppins[1], MP_EOF_FRAME);
+@@ -738,6 +745,88 @@ static void create_audio_things(struct chain *p)
+     MP_TARRAY_APPEND(p, p->post_filters, p->num_post_filters, f);
+ }
+ 
++struct test_post_ceiling {
++    struct mp_subfilter sub;
++    struct mp_aframe *format;
++    int ceiling;
++};
++
++static void test_post_ceiling_reset(struct mp_filter *f)
++{
++    struct test_post_ceiling *p = f->priv;
++    mp_subfilter_reset(&p->sub);
++    mp_subfilter_destroy(&p->sub);
++}
++
++static void test_post_ceiling_process(struct mp_filter *f)
++{
++    struct test_post_ceiling *p = f->priv;
++    if (p->sub.filter && mp_filter_has_failed(p->sub.filter)) {
++        mp_filter_internal_mark_failed(f);
++        return;
++    }
++    if (!mp_subfilter_read(&p->sub))
++        return;
++
++    if (p->sub.frame.type == MP_FRAME_AUDIO) {
++        struct mp_aframe *frame = p->sub.frame.data;
++        if (!p->sub.filter || !mp_aframe_config_equals(frame, p->format)) {
++            const int rate = mp_aframe_get_rate(frame);
++            const char *sample_fmt = av_get_sample_fmt_name(af_to_avformat(mp_aframe_get_format(frame)));
++            if (!sample_fmt || rate < 8000 || rate > 192000) {
++                MP_ERR(f, "Unsupported negotiated PCM format for experimental ceiling.\n");
++                mp_filter_internal_mark_failed(f);
++                return;
++            }
++            // Output reconfiguration must not carry old-rate queued samples
++            // through the new sink. Its test suite must validate this boundary.
++            mp_subfilter_destroy(&p->sub);
++            const double target = pow(10.0, (-p->ceiling - 0.55) / 20.0);
++            const double limit = target >= 0.0625 ? target : 0.0625;
++            char *graph = talloc_asprintf(f,
++                "[in]aresample=%d,alimiter=limit=%.16g:level_in=%.16g:level_out=%.16g:"
++                "level=false:latency=1,aresample=%d,aformat=sample_fmts=%s[out]",
++                rate * 4, limit, limit / target, target / limit, rate, sample_fmt);
++            struct mp_lavfi *lavfi = mp_lavfi_create_graph(f, MP_FRAME_AUDIO, true, NULL, NULL, graph);
++            talloc_free(graph);
++            if (!lavfi) {
++                MP_ERR(f, "Cannot open experimental post-conversion ceiling graph.\n");
++                mp_filter_internal_mark_failed(f);
++                return;
++            }
++            p->sub.filter = lavfi->f;
++            mp_filter_set_error_handler(lavfi->f, f);
++            mp_aframe_config_copy(p->format, frame);
++            MP_INFO(f, "LightPlay experimental ceiling after format conversion: %d Hz %s\n",
++                    rate, sample_fmt);
++        }
++    }
++    mp_subfilter_continue(&p->sub);
++}
++
++static const struct mp_filter_info test_post_ceiling_info = {
++    .name = "lightplay_post_ceiling_test",
++    .priv_size = sizeof(struct test_post_ceiling),
++    .process = test_post_ceiling_process,
++    .reset = test_post_ceiling_reset,
++    .destroy = test_post_ceiling_reset,
++};
++
++static struct mp_filter *create_test_post_ceiling(struct mp_filter *parent, int ceiling)
++{
++    struct mp_filter *f = mp_filter_create(parent, &test_post_ceiling_info);
++    if (!f)
++        return NULL;
++    struct test_post_ceiling *p = f->priv;
++    p->format = talloc_steal(f, mp_aframe_create());
++    p->ceiling = ceiling;
++    mp_filter_add_pin(f, MP_PIN_IN, "in");
++    mp_filter_add_pin(f, MP_PIN_OUT, "out");
++    p->sub.in = f->ppins[0];
++    p->sub.out = f->ppins[1];
++    return f;
++}
++
+ struct mp_output_chain *mp_output_chain_create(struct mp_filter *parent,
+                                                enum mp_output_chain_type type)
+ {
+@@ -790,6 +879,19 @@ struct mp_output_chain *mp_output_chain_create(struct mp_filter *parent,
+     if (type == MP_OUTPUT_CHAIN_AUDIO) {
+         p->convert->on_audio_format_change = on_audio_format_change;
+         p->convert->on_audio_format_change_opaque = p;
++        // Opt-in laboratory artifact, not a public option or production pin.
++        const char *setting = getenv("LIGHTPLAY_TEST_POST_CEILING");
++        if (setting && (strcmp(setting, "30") == 0 || strcmp(setting, "12") == 0)) {
++            struct mp_user_filter *u = create_wrapper_filter(p);
++            u->name = "lightplay_post_ceiling_test";
++            u->f = create_test_post_ceiling(u->wrapper, strcmp(setting, "30") == 0 ? 30 : 12);
++            if (!u->f) {
++                talloc_free(f);
++                return NULL;
++            }
++            p->test_post_ceiling_wrapper = u;
++            MP_TARRAY_APPEND(p, p->post_filters, p->num_post_filters, u);
++        }
+     }
+ 
+     // Dummy filter for reporting and logging the output format.

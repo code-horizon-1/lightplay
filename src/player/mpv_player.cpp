@@ -401,7 +401,13 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     }
     filters << QStringLiteral("volume=volume=%1")
                    .arg(filterGain(ridingGainDb_), 0, 'g', 16);
-    if (settings.ceilingEnabled) {
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    const auto postMode = qgetenv("LIGHTPLAY_TEST_POST_CEILING");
+    const bool ceilingAfterConverter = postMode == "30" || postMode == "12";
+#else
+    constexpr bool ceilingAfterConverter = false;
+#endif
+    if (settings.ceilingEnabled && !ceilingAfterConverter) {
         // Experiment only: verify peaks at the final PCM sink after resampling
         // back to that test sink rate. The normal app never enables this.
 #ifdef LIGHTPLAY_HEADLESS_SMOKE
