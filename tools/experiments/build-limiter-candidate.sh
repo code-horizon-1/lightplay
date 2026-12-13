@@ -21,6 +21,10 @@ fetch_pinned() {
 fetch_pinned "$work/wrapper" https://github.com/zhongfly/mpv-winbuild.git "$wrapper"
 fetch_pinned "$work/recipe" https://github.com/shinchiro/mpv-winbuild-cmake.git "$recipe"
 cd "$work/recipe"
+# CI-local committer identity also inherited by nested git am invocations.
+# Do not override authors from the upstream patch headers or edit global Git config.
+export GIT_COMMITTER_NAME='LightPlay candidate CI'
+export GIT_COMMITTER_EMAIL='lightplay-ci@users.noreply.github.com'
 git config user.name 'LightPlay candidate CI'
 git config user.email 'lightplay-ci@users.noreply.github.com'
 sed -i '/ccache_conf.in/d' CMakeLists.txt
@@ -57,6 +61,12 @@ anchor = "    ninja -C $buildroot/build$bit update\n"
 if script.count(anchor) != 1:
     raise SystemExit("Expected one upstream dependency update step")
 add = r'''
+    # Verify the exact wrapper and nested checkout used by the SPIRV-Cross patch.
+    (
+        cd "$srcdir/spirv-cross"
+        "$buildroot/build$bit/exec" git var GIT_COMMITTER_IDENT |
+            grep -F -- "$GIT_COMMITTER_NAME <$GIT_COMMITTER_EMAIL>"
+    ) || exit 1
     git -C "$srcdir/ffmpeg" fetch --depth=1 https://github.com/FFmpeg/FFmpeg.git "$LP_FFMPEG_COMMIT"
     git -C "$srcdir/ffmpeg" checkout -B lightplay-ci "$LP_FFMPEG_COMMIT"
     git -C "$srcdir/mpv" fetch --depth=1 https://github.com/mpv-player/mpv.git "$LP_MPV_COMMIT"
