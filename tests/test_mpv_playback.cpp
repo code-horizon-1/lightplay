@@ -10,6 +10,7 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 
@@ -71,10 +72,15 @@ bool verifyWav(const QString& path, double db, double volume, bool liveChange) {
             int peak = 0;
             int quietPeak = 0;
             int boostedQuietPeak = 0;
+            // Diagnose slider gain separately from limiter release after loud audio.
+            std::array<int, 24> quarterSecondPeaks{};
             for (qsizetype offset = 0; offset + 1 < size; offset += 2) {
                 const int magnitude = std::abs(static_cast<int>(
                     qFromLittleEndian<qint16>(data + start + offset)));
                 peak = std::max(peak, magnitude);
+                const auto bucket = static_cast<std::size_t>(offset / (12000 * 2));
+                if (liveChange && bucket < quarterSecondPeaks.size())
+                    quarterSecondPeaks[bucket] = std::max(quarterSecondPeaks[bucket], magnitude);
                 if (offset >= 4800 * 2 && offset < (liveChange ? 14400 : 38400) * 2)
                     quietPeak = std::max(quietPeak, magnitude);
                 if (offset >= 259200 * 2 && offset < 278400 * 2)
@@ -86,6 +92,10 @@ bool verifyWav(const QString& path, double db, double volume, bool liveChange) {
             if (liveChange) {
                 std::fprintf(stderr, "Live 100%% -> 130%%: quiet before=%d after=%d\n",
                              quietPeak, boostedQuietPeak);
+                std::fputs("Quarter-second PCM peaks:", stderr);
+                for (const int bucketPeak : quarterSecondPeaks)
+                    std::fprintf(stderr, " %d", bucketPeak);
+                std::fputc('\n', stderr);
                 return size >= 278400 * 2 && peak <= expected + 4 && peak >= expected - 32 &&
                        quietPeak >= 124 && quietPeak <= 132 &&
                        boostedQuietPeak >= 277 && boostedQuietPeak <= 285;
@@ -128,6 +138,7 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
                 lastPosition = seconds;
                 if (!switched && seconds >= 0.65 && seconds < 2.5) {
                     switched = true;
+                    std::fprintf(stderr, "Switching volume at playback position %.3f s\n", seconds);
                     player.setVolumePercent(volume);
                 }
             });
