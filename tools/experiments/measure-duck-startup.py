@@ -122,8 +122,20 @@ def main(exe):
                 for event, (a,b) in enumerate(zip(ref_events, events), start=1):
                     first, total = 20*log10(b[1]/a[1]), 20*log10(b[2]/a[2])
                     print(f"{mode} {side} pass {event}: onset {b[0]/RATE:.5f}s, first {first:.3f}dB, total {total:.3f}dB, tail {quiet}",flush=True)
-                    if not 18390 <= a[2] <= 18435 or abs(a[0]-b[0]) > RATE*0.12:
-                        errors.append(f"{mode} {side} pass {event}: unmatched reference")
+                    # Each capture can issue the live command at a different callback.
+                    # For the replayed event, both files end at source t=6.0, so
+                    # measuring backwards from EOF aligns actual media content.
+                    a_aligned, b_aligned, expected = a[0]/RATE, b[0]/RATE, 0.50
+                    if event == 2:
+                        a_aligned = (len(ref)-a[0])/RATE
+                        b_aligned = (len(candidate)-b[0])/RATE
+                        expected = 5.50
+                    print(f"{mode} {side} pass {event}: aligned source landmark {b_aligned:.5f}s, reference {a_aligned:.5f}s", flush=True)
+                    if (not 18390 <= a[2] <= 18435 or
+                        abs(a_aligned-expected) > 0.020 or
+                        abs(b_aligned-expected) > 0.020 or
+                        abs(a_aligned-b_aligned) > 0.020):
+                        errors.append(f"{mode} {side} pass {event}: unmatched media reference")
                     if mode == "back-pts" and (not -7.35 <= first <= -6.65 or not -7.35 <= total <= -6.65):
                         errors.append(f"{mode} {side} pass {event}: window misaligned")
         if errors:
