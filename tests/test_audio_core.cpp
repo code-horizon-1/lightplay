@@ -1394,3 +1394,53 @@ LP_TEST(duck_only_policy_characterization_without_output_limiter) {
         LP_CHECK(probe.gainDbAt(t) <= 1e-6);
     }
 }
+
+LP_TEST(duck_schedule_bounds_startup_seek_and_end_of_file) {
+    using namespace lightplay::experiments;
+    using C = ScanCoverage;
+    const double bad = std::numeric_limits<double>::quiet_NaN();
+    LP_CHECK_NEAR(nextChunkSeconds(0.0, 0.0, 80.0), 10.0, 1e-9);
+    LP_CHECK_NEAR(nextChunkSeconds(18.0, 0.0, 80.0), 2.0, 1e-9);
+    LP_CHECK_NEAR(nextChunkSeconds(19.995, 0.0, 80.0), 0.0, 1e-9);
+    LP_CHECK_NEAR(nextChunkSeconds(29.995, 20.0, 30.0), 0.005, 1e-6);
+    LP_CHECK_NEAR(nextChunkSeconds(bad, 0.0, 80.0), 0.0, 1e-9);
+    LP_CHECK_NEAR(nextChunkSeconds(80.0, 79.0, 80.0), 0.0, 1e-9);
+    LP_CHECK(scanCoverage(true, 0.0, 80.0, 0.0, 0.0) == C::hold);
+    LP_CHECK(scanCoverage(true, 0.0, 80.0, 0.0, 1.99) == C::hold);
+    LP_CHECK(scanCoverage(true, 0.0, 80.0, 0.0, 2.0) == C::ready);
+    LP_CHECK(scanCoverage(false, 31.0, 80.0, 20.0, 40.0) == C::hold);
+    LP_CHECK(scanCoverage(true, 31.0, 80.0, 31.001, 40.0) == C::hold);
+    LP_CHECK(scanCoverage(true, 31.0, 80.0, 30.0, 32.5) == C::hold);
+    LP_CHECK(scanCoverage(true, 31.0, 80.0, 30.0, 33.0) == C::ready);
+    LP_CHECK(scanCoverage(true, 79.5, 80.0, 79.0, 80.0) == C::ready);
+    LP_CHECK(scanCoverage(true, 79.5, 80.0, 79.0, 79.9) == C::hold);
+
+    // Model variable playback progress and an instantaneous decoder. Every
+    // request, including partial chunks, ends within the lead budget.
+    constexpr double duration = 144.123;
+    double decoded = 0.0;
+    int calls = 0;
+    int partial = 0;
+    for (int tick = 0; tick < 500; ++tick) {
+        const double playhead = static_cast<double>(tick) * 0.31;
+        if (playhead >= duration)
+            break;
+        for (int i = 0; i < 3; ++i) {
+            const double seconds = nextChunkSeconds(decoded, playhead, duration);
+            if (seconds <= 0.0)
+                break;
+            ++calls;
+            partial += seconds < 10.0 ? 1 : 0;
+            decoded += seconds;
+            LP_CHECK(decoded <= playhead + kCandidateScanLeadSeconds + 1e-9);
+            LP_CHECK(decoded <= duration + 1e-9);
+        }
+        const double retainedStart = std::max(0.0, decoded - 30.0);
+        LP_CHECK(scanCoverage(true, playhead, duration, retainedStart, decoded) == C::ready);
+    }
+    LP_CHECK_NEAR(decoded, duration, 1e-9);
+    LP_CHECK(calls > 10);
+    LP_CHECK(partial > 5);
+    std::printf("duck scheduler: %d chunks, %d partial; retained coverage through %.3fs\n",
+                calls, partial, decoded);
+}
