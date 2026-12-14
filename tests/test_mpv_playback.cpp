@@ -333,11 +333,98 @@ int captureTransitions(QCoreApplication& app, const QString& mode, const QString
     return QFile::copy(capture, destination) ? 0 : 8;
 }
 
+
+int captureTrackSwitch(QCoreApplication& app, const QString& source, const QString& destination) {
+    QTemporaryDir temp;
+    if (!temp.isValid() || !QFile::exists(source))
+        return 1;
+    const auto capture = temp.filePath(QStringLiteral("track-output.wav"));
+    int phase = 0;
+    int initialId = -1;
+    int otherId = -1;
+    {
+        lightplay::player::MpvPlayer player;
+        player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
+        player.setProperty("lightplay-smoke-paced-pcm", QVariant(true));
+        player.setProperty("lightplay-smoke-pcm-rate", QVariant(48000U));
+        player.setProperty("lightplay-smoke-pcm-stereo", QVariant(true));
+        QString error;
+        if (!player.initialise(0, &error)) {
+            std::fprintf(stderr, "%s\n", qPrintable(error));
+            return 2;
+        }
+        lightplay::player::MpvPlayer::AudioSettings audio;
+        audio.ceilingEnabled = true;
+        audio.ceilingDb = -30.0;
+        player.applyAudioSettings(audio);
+        player.setVolumePercent(130.0);
+        QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
+                         &app, [&](double seconds) {
+            if (seconds < 0.75 || phase == 4)
+                return;
+            const auto tracks = player.tracks();
+            if (tracks.size() != 2 || tracks.at(0).type != QStringLiteral("audio") ||
+                tracks.at(1).type != QStringLiteral("audio")) {
+                app.exit(11);
+                return;
+            }
+            const auto& first = tracks.at(0);
+            const auto& second = tracks.at(1);
+            if (phase == 0 && seconds >= 2.8 && seconds <= 5.3) {
+                if (!first.selected || second.selected || first.id <= 0 || second.id <= 0) {
+                    app.exit(12);
+                    return;
+                }
+                initialId = first.id;
+                otherId = second.id;
+                phase = 1;
+                std::fprintf(stderr, "Track %d -> %d requested at %.3f s\n", initialId, otherId, seconds);
+                player.setAudioTrack(otherId);
+            } else if (phase == 1 && second.selected && !first.selected && second.id == otherId) {
+                phase = 2;
+                std::fprintf(stderr, "Track %d observed at %.3f s\n", otherId, seconds);
+            } else if (phase == 2 && seconds >= 6.9 && seconds <= 9.4) {
+                phase = 3;
+                std::fprintf(stderr, "Track %d -> %d requested at %.3f s\n", otherId, initialId, seconds);
+                player.setAudioTrack(initialId);
+            } else if (phase == 3 && first.selected && !second.selected && first.id == initialId) {
+                phase = 4;
+                std::fprintf(stderr, "Track %d observed at %.3f s\n", initialId, seconds);
+            }
+        });
+        QObject::connect(&player, &lightplay::player::MpvPlayer::playbackFinished,
+                         &app, [&] {
+            std::fprintf(stderr, "Track switch phase: %d\n", phase);
+            app.exit(phase == 4 ? 0 : 10);
+        });
+        QObject::connect(&player, &lightplay::player::MpvPlayer::errorOccurred,
+                         &app, [&](const QString& msg) {
+            std::fprintf(stderr, "%s\n", qPrintable(msg));
+            app.exit(3);
+        });
+        QTimer::singleShot(0, &player, [&] {
+            if (!player.openFile(source))
+                app.exit(3);
+        });
+        QTimer::singleShot(26000, &player, [&] { app.exit(4); });
+        const int result = app.exec();
+        if (result)
+            return result;
+    }
+    return QFile::copy(capture, destination) ? 0 : 8;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
+    if (args.size() == 4 && args.at(1) == QStringLiteral("--capture-ceiling-track-switch")) {
+        if (args.at(2).isEmpty() || args.at(3).isEmpty() ||
+            qgetenv("LIGHTPLAY_TEST_POST_CEILING") != "30")
+            return 1;
+        return captureTrackSwitch(app, args.at(2), args.at(3));
+    }
     if (args.size() == 4 && args.at(1) == QStringLiteral("--capture-ceiling-transition")) {
         const auto mode = args.at(2);
         if ((mode != QStringLiteral("mute") && mode != QStringLiteral("seek")) ||

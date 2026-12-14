@@ -1,0 +1,68 @@
+name: Experimental ceiling track switching
+on:
+  push:
+    branches: [dot/experiment-ceiling-track-switch]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ceiling-track-switch-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/dot/experiment-ceiling-track-switch'
+    name: Windows PCM track-switch gate
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the exact successful candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'lightplay-candidate-16704057579.zip'
+          $url = "https://api.github.com/repos/code-horizon-1/lightplay/actions/artifacts/16704057579/zip"
+          $headers = @{Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          Invoke-WebRequest -Uri $url -Headers $headers -OutFile $archive
+          $expectedArchive = 'bdf88a57a10ec7175f77dc9627b9d277d2398e2355e0faf9123fd5a481956d8b'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expectedArchive) {
+            throw 'Earlier candidate archive checksum mismatch'
+          }
+          Expand-Archive $archive -DestinationPath mpv-dev
+          $expected = ((Get-Content mpv-dev/SHA256SUMS.txt -Raw) -split '\s+')[0]
+          $actual = (Get-FileHash mpv-dev/libmpv-2.dll -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw 'Candidate libmpv checksum mismatch' }
+          Write-Output "Verified candidate DLL SHA256: $actual"
+      - name: Install Qt
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        with:
+          version: "6.12.1"
+          arch: win64_msvc2022_64
+          cache: true
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@076e1659807d0b362a3ed684d54c2e9c775eb9c7
+      - name: Configure and build Release
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -DLIGHTPLAY_BUILD_UI=ON -DLIGHTPLAY_BUILD_TESTS=ON -DLIGHTPLAY_WITH_LIBMPV=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release -j
+      - name: Run existing digital PCM and core tests
+        run: ctest --test-dir build -C Release --verbose
+      - name: Capture and measure playback transitions
+        shell: pwsh
+        env:
+          LIGHTPLAY_TEST_POST_MODE: '1'
+        run: |
+          python tools/experiments/measure-ceiling-transitions.py build/playback-smoke/Release/lightplay_playback_smoke.exe
+      - name: Capture and identify both selected audio tracks
+        shell: pwsh
+        env:
+          LIGHTPLAY_TEST_POST_MODE: '1'
+        run: |
+          python tools/experiments/measure-ceiling-track.py build/playback-smoke/Release/lightplay_playback_smoke.exe

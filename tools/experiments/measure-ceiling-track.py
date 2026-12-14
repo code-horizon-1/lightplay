@@ -1,0 +1,140 @@
+"""Use two identifiable synthetic audio streams; no media binaries or encoder dependency."""
+from array import array
+from importlib import import_module
+from math import cos, pi, sin
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+
+meter = import_module("measure-true-peak")
+RATE = 48_000
+CEILING = -30
+SECONDS = 12
+TONES = (997, 2027)
+
+
+def element(tag, value):
+    tag = bytes.fromhex(tag)
+    scale = next(i for i in range(1, 9) if len(value) < (1 << (7 * i)) - 1)
+    return tag + ((1 << (7 * scale)) | len(value)).to_bytes(scale, "big") + value
+
+
+def uint(tag, value):
+    return element(tag, value.to_bytes(max(1, (value.bit_length() + 7) // 8), "big"))
+
+
+def synth_frame(rate, channels, marker, start, loud):
+    data = array("h")
+    for i in range(start, start + rate // 10):
+        phase = 2 * pi * i / rate
+        left = sin(marker * phase)
+        right = sin(marker * phase + (0.41 if channels == 2 else 0.0))
+        peak = 24_000 if loud else 128
+        data.append(round(peak * left))
+        if channels == 2:
+            data.append(round(peak * right))
+    if sys.byteorder != "little":
+        data.byteswap()
+    return data.tobytes()
+
+
+def make_fixture(path):
+    tracks = [(48_000, 2, TONES[0]), (44_100, 1, TONES[1])]
+    ebml = element("1A45DFA3",
+                   uint("4286", 1) + uint("42F7", 1) + uint("42F2", 4) + uint("42F3", 8)
+                   + element("4282", b"matroska") + uint("4287", 4) + uint("4285", 2))
+    info = element("1549A966", uint("2AD7B1", 1_000_000)
+                   + element("4489", struct.pack(">d", SECONDS * 1000))
+                   + element("4D80", b"LightPlay synthetic test")
+                   + element("5741", b"LightPlay synthetic test"))
+    entries = []
+    for index, (rate, channels, _) in enumerate(tracks, 1):
+        audio = element("E1", element("B5", struct.pack(">d", rate))
+                        + uint("9F", channels) + uint("6264", 16))
+        entries.append(element("AE", uint("D7", index) + uint("73C5", index)
+                               + uint("83", 2) + uint("88", int(index == 1))
+                               + uint("9C", 0) + element("86", b"A_PCM/INT/LIT") + audio))
+    clusters = []
+    for bucket in range(SECONDS * 10):
+        timestamp = uint("E7", bucket * 100)
+        blocks = []
+        for index, (rate, channels, tone) in enumerate(tracks, 1):
+            pcm = synth_frame(rate, channels, tone, bucket * (rate // 10),
+                              10 <= bucket < 110)
+            blocks.append(element("A3", bytes([0x80 | index, 0, 0, 0x80]) + pcm))
+        clusters.append(element("1F43B675", timestamp + b"".join(blocks)))
+    path.write_bytes(ebml + element("18538067", info
+                                   + element("1654AE6B", b"".join(entries))
+                                   + b"".join(clusters)))
+
+
+def read_capture(path):
+    if not 10 * RATE * 4 <= path.stat().st_size <= 14 * RATE * 4 + 4096:
+        raise ValueError("unexpected stereo PCM capture size")
+    with wave.open(str(path), "rb") as audio:
+        fmt = (audio.getframerate(), audio.getnchannels(), audio.getsampwidth())
+        if fmt != (RATE, 2, 2):
+            raise ValueError(f"unexpected capture format: {fmt}")
+        n = audio.getnframes()
+        if not 10 * RATE <= n <= 14 * RATE:
+            raise ValueError(f"unexpected capture duration: {n / RATE:.3f}s")
+        frames = audio.readframes(n)
+    if len(frames) != n * 4 or not frames:
+        raise ValueError("truncated capture")
+    samples = array("h")
+    samples.frombytes(frames)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples[0::2], samples[1::2]
+
+
+def identify(left):
+    size = RATE // 10
+    templates = [([cos(2*pi*f*i/RATE) for i in range(size)],
+                  [sin(2*pi*f*i/RATE) for i in range(size)]) for f in TONES]
+    labels = []
+    for start in range(0, len(left) - size + 1, size):
+        section = left[start:start + size]
+        levels = [2.0 / size * (sum(x*y for x, y in zip(section, c))**2
+                                + sum(x*y for x, y in zip(section, s))**2)**0.5
+                  for c, s in templates]
+        winner = max(range(2), key=levels.__getitem__)
+        labels.append(winner + 1 if levels[winner] >= 350
+                      and levels[winner] >= 3 * levels[1-winner] else 0)
+    spans = []
+    for label in labels:
+        if spans and spans[-1][0] == label:
+            spans[-1] = (label, spans[-1][1] + 1)
+        else:
+            spans.append((label, 1))
+    detected = [label for label, count in spans if label and count >= 4]
+    if detected != [1, 2, 1]:
+        raise ValueError(f"did not see all three sustained track segments: {spans}")
+    print(f"PCM track spans ({size / RATE:.1f}s windows): {spans}", flush=True)
+
+
+def main(executable):
+    meter.calibrate()
+    env = meter.diagnostic_env(CEILING)
+    if env.get("LIGHTPLAY_TEST_POST_CEILING") != "30":
+        raise ValueError("late ceiling experiment is not enabled")
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        source, output = root / "synthetic-tracks.mka", root / "capture.wav"
+        make_fixture(source)
+        subprocess.run([executable, "--capture-ceiling-track-switch", str(source), str(output)],
+                       env=env, timeout=35, check=True)
+        channels = read_capture(output)
+        identify(channels[0])
+        peaks = [meter.db(meter.peaks(ch)[1]) for ch in channels]
+        print(f"Track-switch true peaks: L={peaks[0]:.3f} R={peaks[1]:.3f} dBTP at −30 dB",
+              flush=True)
+        if max(peaks) > CEILING:
+            raise ValueError("track-switch reconstructed peak exceeded ceiling")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
