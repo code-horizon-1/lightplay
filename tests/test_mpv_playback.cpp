@@ -379,7 +379,9 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
                 app.exit(13);
                 return;
             }
-            QTimer::singleShot(shortGuard ? 100 : 750, Qt::PreciseTimer, &player, [&, id] {
+            // Keep the test-only hold well above the DLL's 5 ms ramp, but
+            // leave more of the 350 ms PCM budget for graph reinitialization.
+            QTimer::singleShot(shortGuard ? 60 : 750, Qt::PreciseTimer, &player, [&, id] {
                 player.setAudioTrack(id);
                 commandSent = true;
                 std::fprintf(stderr, "Guarded track command sent: %d at %.3f s\n",
@@ -389,7 +391,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
         auto restoreAudio = [&](bool final) {
             if (!guarded)
                 return;
-            QTimer::singleShot(shortGuard ? 40 : 350, Qt::PreciseTimer, &player, [&, final] {
+            QTimer::singleShot(shortGuard ? 20 : 350, Qt::PreciseTimer, &player, [&, final] {
                 player.setMuted(false);
                 if (player.isMuted()) {
                     app.exit(14);
