@@ -1402,6 +1402,8 @@ LP_TEST(duck_schedule_bounds_startup_seek_and_end_of_file) {
     LP_CHECK_NEAR(nextChunkSeconds(0.0, 0.0, 80.0), 10.0, 1e-9);
     LP_CHECK_NEAR(nextChunkSeconds(18.0, 0.0, 80.0), 2.0, 1e-9);
     LP_CHECK_NEAR(nextChunkSeconds(19.995, 0.0, 80.0), 0.0, 1e-9);
+    LP_CHECK_NEAR(nextChunkSeconds(18.01, 0.0, 80.0), 0.0, 1e-9);
+    LP_CHECK_NEAR(nextChunkSeconds(75.0, 56.0, 76.0), 1.0, 1e-9);
     LP_CHECK_NEAR(nextChunkSeconds(29.995, 20.0, 30.0), 0.005, 1e-6);
     LP_CHECK_NEAR(nextChunkSeconds(bad, 0.0, 80.0), 0.0, 1e-9);
     LP_CHECK_NEAR(nextChunkSeconds(80.0, 79.0, 80.0), 0.0, 1e-9);
@@ -1438,8 +1440,14 @@ LP_TEST(duck_schedule_bounds_startup_seek_and_end_of_file) {
         const double retainedStart = std::max(0.0, decoded - 30.0);
         LP_CHECK(scanCoverage(true, playhead, duration, retainedStart, decoded) == C::ready);
     }
+    // A delayed decoder cannot be considered ready, and the old
+    // generation cannot release the hold even with a large buffered range.
+    const double afterSeek = 97.25;
+    LP_CHECK(scanCoverage(false, afterSeek, duration, 80.0, 110.0) == C::hold);
+    LP_CHECK(scanCoverage(true, afterSeek, duration, 97.0, 98.0) == C::hold);
+    LP_CHECK(scanCoverage(true, afterSeek, duration, 97.0, 99.25) == C::ready);
     LP_CHECK_NEAR(decoded, duration, 1e-9);
-    LP_CHECK(calls > 10);
+    LP_CHECK(calls > 10 && calls <= 75);
     LP_CHECK(partial > 5);
     std::printf("duck scheduler: %d chunks, %d partial; retained coverage through %.3fs\n",
                 calls, partial, decoded);
