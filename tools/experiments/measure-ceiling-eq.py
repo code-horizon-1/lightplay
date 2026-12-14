@@ -72,21 +72,34 @@ def response(samples, span):
     return tuple(median(row[band] for row in quiet) for band in (0, 1))
 
 
-def verify_held_transition(samples, held):
-    # Find sustained old and new EQ signatures within a continuous signal of
-    # the requested kind; the position callback alone is not proof of DSP.
+def held_ratios(samples, held, start, stop):
+    ratios = []
+    for index in range(round(start*RATE), round(stop*RATE)-SIZE+1, SIZE):
+        section = samples[index:index+SIZE]
+        ref, band, upper = levels(section)
+        if held == "quiet":
+            if 65 <= ref <= 110 and 60 <= max(map(abs, section)) <= 580:
+                ratios.append(band / ref)
+        elif meter.db(max(map(abs, section))) >= CEILING - 4 and upper >= 100:
+            ratios.append(band / upper)
+    return ratios
+
+
+def verify_held_transition(samples, held, fixed_off, fixed_on):
     for start, stop, turning_on in ((3.2, 5.8, True), (8.2, 10.8, False)):
-        ratios = []
-        for index in range(round(start*RATE), round(stop*RATE)-SIZE+1, SIZE):
-            section = samples[index:index+SIZE]
-            ref, band, upper = levels(section)
-            if held == "quiet":
-                if 65 <= ref <= 110 and 60 <= max(map(abs, section)) <= 580:
-                    ratios.append(band / ref)
-            elif meter.db(max(map(abs, section))) >= CEILING - 4 and upper >= 100:
-                ratios.append(band / upper)
-        off_band, on_band = ((0.90, 1.12), (3.3, 4.25)) if held == "quiet" else (
-                            (0.49, 0.70), (1.90, 2.90))
+        ratios = held_ratios(samples, held, start, stop)
+        if held == "loud":
+            off = held_ratios(fixed_off, held, start, stop)
+            on = held_ratios(fixed_on, held, start, stop)
+            if len(off) < 12 or len(on) < 12:
+                raise ValueError(f"Missing matched fixed loud controls: {off=} {on=}")
+            off, on = median(off), median(on)
+            if not 2.5 <= on/off <= 8:
+                raise ValueError(f"Fixed loud EQ states insufficiently distinguishable: {off=} {on=}")
+            off_band, on_band = (0.9*off, 1.1*off), (0.9*on, 1.1*on)
+            print(f"Matched loud references at {start:.1f}: {off:.4f} → {on:.4f}", flush=True)
+        else:
+            off_band, on_band = (0.90, 1.12), (3.3, 4.25)
         old, new = (off_band, on_band) if turning_on else (on_band, off_band)
         classified = [0 if old[0] <= r <= old[1] else 1 if new[0] <= r <= new[1] else -1
                       for r in ratios]
@@ -101,33 +114,41 @@ def main(executable):
     meter.calibrate()
     observations = {}
     over = False
+    held_captures = {}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         source = root / "two-pilots.wav"
         fixture(source)
-        for label in ("off", "on", "live", "quiet", "loud"):
+        for label in ("off", "on", "live", "quiet", "loud-off", "loud-on", "loud"):
             mode = label if label in ("off", "on", "live") else "live"
-            if label != mode:
-                source = root / f"held-{label}.wav"
-                fixture(source, label)
+            if label in ("loud-off", "loud-on"):
+                mode = label.split("-")[1]
+            if label not in ("off", "on", "live"):
+                held = label.split("-")[0]
+                source = root / f"held-{held}.wav"
+                if not source.exists():
+                    fixture(source, held)
             capture = root / f"{label}.wav"
             subprocess.run([executable, "--capture-live-eq", mode, str(source), str(capture)],
                            check=True, timeout=40, env=meter.diagnostic_env(CEILING))
             channels = track.read_capture(capture, SECONDS)
             if abs(len(channels[0]) / RATE - SECONDS) > 0.65:
                 raise ValueError(f"Unexpected capture length: {mode}")
+            held_captures[label] = channels
             states = []
             for side, samples in zip("LR", channels):
                 measured = [response(samples, span) for span in SPANS]
-                if label != mode:
-                    verify_held_transition(samples, label)
                 peak, at, _, excess = track.measure_windows(samples)
                 print(f"{label} {side}: (500,2000 Hz) {measured}; maximum {peak:.4f} dBTP"
                       f" at {at:.5f}s; over-cap windows={excess[:12]}", flush=True)
                 over |= peak > CEILING
                 states.append(measured)
             observations[label] = states
+    print(f"Strict PCM ceiling (all seven complete captures): {'FAIL' if over else 'PASS'}", flush=True)
     for side in range(2):
+        for held in ("quiet", "loud"):
+            verify_held_transition(held_captures[held][side], held,
+                                   held_captures["loud-off"][side], held_captures["loud-on"][side])
         for index in range(3):
             off = observations["off"][side][index]
             on = observations["on"][side][index]
