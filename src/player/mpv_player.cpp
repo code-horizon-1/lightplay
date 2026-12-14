@@ -390,7 +390,7 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
         const double end = detected[1].toDouble();
         const double db = detected[2].toDouble();
         if (std::isfinite(start) && std::isfinite(end) && std::isfinite(db) &&
-            start >= 0.020 && end > start && end <= 60.0 && db < 0.0 && db >= -30.0) {
+            start > 0.020 && end > start && end <= 60.0 && db < 0.0 && db >= -30.0) {
             const auto number = [](double v) { return QString::number(v, 'g', 16); };
             // Finish attack two analyser hops before the reported event.
             const double attackEnd = start - 0.020;
