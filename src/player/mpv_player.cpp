@@ -363,6 +363,21 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     if (property("lightplay-smoke-paced-pcm").toBool()) {
         filters << QStringLiteral("arealtime");
     }
+    // Fixed 48 kHz fixture only. The smooth piecewise-linear scalar is
+    // evaluated before buffering, equally for every channel.
+    bool validWindowGain = false;
+    const double fixtureGainDb = property("lightplay-smoke-duck-window-db").toDouble(&validWindowGain);
+    if (validWindowGain && std::isfinite(fixtureGainDb) &&
+        fixtureGainDb < 0.0 && fixtureGainDb >= -30.0) {
+        const auto depth = QString::number(1.0 - std::pow(10.0, fixtureGainDb/20.0), 'g', 16);
+        const auto clampUnit = [](const QString& x) {
+            return QStringLiteral("((abs(%1)-abs((%1)-1)+1)*0.5)").arg(x);
+        };
+        const auto envelope = QStringLiteral("(1-%1*%2*%3)")
+            .arg(depth, clampUnit(QStringLiteral("(n-12000)/11040")),
+                 clampUnit(QStringLiteral("(81600-n)/16800")));
+        filters << QStringLiteral("aeval=exprs=val(ch)*%1").arg(envelope);
+    }
 #endif
     if (settings.eqEnabled) {
         static constexpr int kBandFreqs[10] = {31, 63, 125, 250, 500,
