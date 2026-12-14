@@ -496,7 +496,8 @@ int captureLiveEq(QCoreApplication& app, const QString& mode, const QString& sou
     if (!temp.isValid() || !QFile::exists(source))
         return 1;
     const auto capture = temp.filePath(QStringLiteral("eq-output.wav"));
-    int phase = mode == QStringLiteral("live") ? 0 : 2;
+    const bool liveGain = mode == QStringLiteral("live-gain");
+    int phase = mode == QStringLiteral("live") || liveGain ? 0 : 2;
     {
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
@@ -527,6 +528,11 @@ int captureLiveEq(QCoreApplication& app, const QString& mode, const QString& sou
                 std::fprintf(stderr, "EQ %s requested at %.3fs\n",
                              audio.eqEnabled ? "on" : "off", seconds);
                 player.applyAudioSettings(audio);
+                if (liveGain) {
+                    const double volume = audio.eqEnabled ? 100.0 : 130.0;
+                    player.setVolumePercent(volume);
+                    std::fprintf(stderr, "Gain slider set to %.0f%% at %.3fs\n", volume, seconds);
+                }
             }
         });
         QObject::connect(&player, &lightplay::player::MpvPlayer::playbackFinished,
@@ -555,7 +561,8 @@ int main(int argc, char* argv[]) {
     const auto args = app.arguments();
     if (args.size() == 5 && args.at(1) == QStringLiteral("--capture-live-eq")) {
         const auto mode = args.at(2);
-        if ((mode != QStringLiteral("on") && mode != QStringLiteral("off") && mode != QStringLiteral("live")) ||
+        if ((mode != QStringLiteral("on") && mode != QStringLiteral("off") && mode != QStringLiteral("live") &&
+             mode != QStringLiteral("live-gain")) ||
             args.at(3).isEmpty() || args.at(4).isEmpty() || qgetenv("LIGHTPLAY_TEST_POST_CEILING") != "30")
             return 1;
         return captureLiveEq(app, mode, args.at(3), args.at(4));
