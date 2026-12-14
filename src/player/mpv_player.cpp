@@ -373,9 +373,13 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
         const auto clampUnit = [](const QString& x) {
             return QStringLiteral("((abs(%1)-abs((%1)-1)+1)*0.5)").arg(x);
         };
+        const bool mediaClock = property("lightplay-smoke-duck-media-clock").toBool();
         const auto envelope = QStringLiteral("(1-%1*%2*%3)")
-            .arg(depth, clampUnit(QStringLiteral("(n-12000)/11040")),
-                 clampUnit(QStringLiteral("(81600-n)/16800")));
+            .arg(depth,
+                 clampUnit(mediaClock ? QStringLiteral("(t-0.25)/0.23")
+                                     : QStringLiteral("(n-12000)/11040")),
+                 clampUnit(mediaClock ? QStringLiteral("(1.70-t)/0.35")
+                                     : QStringLiteral("(81600-n)/16800")));
         filters << QStringLiteral("aeval=exprs=val(ch)*%1:c=same").arg(envelope);
     }
 #endif
