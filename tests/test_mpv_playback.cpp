@@ -512,10 +512,10 @@ int captureLiveEq(QCoreApplication& app, const QString& mode, const QString& sou
         lightplay::player::MpvPlayer::AudioSettings audio;
         audio.ceilingEnabled = true;
         audio.ceilingDb = -30.0;
-        audio.eqEnabled = mode == QStringLiteral("on");
+        audio.eqEnabled = mode == QStringLiteral("on") || mode == QStringLiteral("on-100");
         audio.eqGainDb[6] = 12.0;
         player.applyAudioSettings(audio);
-        player.setVolumePercent(130.0);
+        player.setVolumePercent(mode == QStringLiteral("on-100") ? 100.0 : 130.0);
         QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
                          &app, [&](double seconds) {
             if ((phase == 0 && seconds >= 3.5) || (phase == 1 && seconds >= 8.5)) {
@@ -562,7 +562,7 @@ int main(int argc, char* argv[]) {
     if (args.size() == 5 && args.at(1) == QStringLiteral("--capture-live-eq")) {
         const auto mode = args.at(2);
         if ((mode != QStringLiteral("on") && mode != QStringLiteral("off") && mode != QStringLiteral("live") &&
-             mode != QStringLiteral("live-gain")) ||
+             mode != QStringLiteral("live-gain") && mode != QStringLiteral("on-100")) ||
             args.at(3).isEmpty() || args.at(4).isEmpty() || qgetenv("LIGHTPLAY_TEST_POST_CEILING") != "30")
             return 1;
         return captureLiveEq(app, mode, args.at(3), args.at(4));
