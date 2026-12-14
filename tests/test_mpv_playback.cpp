@@ -600,6 +600,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
     const bool ahead = mode == QStringLiteral("ahead");
     const bool baseline = mode == QStringLiteral("off");
     const bool late = mode == QStringLiteral("whole-late");
+    const bool window = mode == QStringLiteral("window");
     const double target = *duckTargetDb(DuckStrength::standard);
     double gain = 0.0;
     if (!ahead && !baseline) {
@@ -608,7 +609,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
         const auto result = whole.finalise(target, false);
         gain = result.gainCurve.gainDbAt(0.70);
     }
-    bool started = false, restored = baseline;
+    bool started = false, restored = baseline || window;
     {
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
@@ -642,8 +643,12 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
             player.play();
         };
         auto openPrepared = [&] {
-            if (!baseline && !late)
+            if (window) {
+                player.setProperty("lightplay-smoke-duck-window-db", QVariant(gain));
+                player.applyAudioSettings(audio);
+            } else if (!baseline && !late) {
                 player.setProperty("lightplay-smoke-initial-duck-db", QVariant(gain));
+            }
             if (!player.openFile(source))
                 app.exit(3);
         };
@@ -705,7 +710,8 @@ int main(int argc, char* argv[]) {
     if (args.size() == 4 && args.at(1) == QStringLiteral("--capture-duck-startup")) {
         const auto mode = args.at(2);
         if ((mode != QStringLiteral("off") && mode != QStringLiteral("whole") &&
-             mode != QStringLiteral("ahead") && mode != QStringLiteral("whole-late")) || args.at(3).isEmpty() ||
+             mode != QStringLiteral("ahead") && mode != QStringLiteral("whole-late") &&
+             mode != QStringLiteral("window")) || args.at(3).isEmpty() ||
             !qgetenv("LIGHTPLAY_TEST_POST_CEILING").isEmpty())
             return 1;
         return captureDuckStartup(app, mode, args.at(3));
