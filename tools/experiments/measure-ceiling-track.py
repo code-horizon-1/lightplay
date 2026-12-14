@@ -41,7 +41,7 @@ def synth_frame(rate, channels, marker, start, loud):
     return data.tobytes()
 
 
-def make_fixture(path, reverse=False):
+def make_fixture(path, reverse=False, seconds=SECONDS):
     tracks = [(48_000, 2, TONES[0]), (44_100, 1, TONES[1])]
     if reverse:
         tracks.reverse()
@@ -49,7 +49,7 @@ def make_fixture(path, reverse=False):
                    uint("4286", 1) + uint("42F7", 1) + uint("42F2", 4) + uint("42F3", 8)
                    + element("4282", b"matroska") + uint("4287", 4) + uint("4285", 2))
     info = element("1549A966", uint("2AD7B1", 1_000_000)
-                   + element("4489", struct.pack(">d", SECONDS * 1000))
+                   + element("4489", struct.pack(">d", seconds * 1000))
                    + element("4D80", b"LightPlay synthetic test")
                    + element("5741", b"LightPlay synthetic test"))
     entries = []
@@ -60,12 +60,12 @@ def make_fixture(path, reverse=False):
                                + uint("83", 2) + uint("88", int(index == 1))
                                + uint("9C", 0) + element("86", b"A_PCM/INT/LIT") + audio))
     clusters = []
-    for bucket in range(SECONDS * 10):
+    for bucket in range(seconds * 10):
         timestamp = uint("E7", bucket * 100)
         blocks = []
         for index, (rate, channels, tone) in enumerate(tracks, 1):
             pcm = synth_frame(rate, channels, tone, bucket * (rate // 10),
-                              10 <= bucket < 110)
+                              10 <= bucket < (seconds - 1) * 10)
             blocks.append(element("A3", bytes([0x80 | index, 0, 0, 0x80]) + pcm))
         clusters.append(element("1F43B675", timestamp + b"".join(blocks)))
     path.write_bytes(ebml + element("18538067", info
@@ -73,15 +73,15 @@ def make_fixture(path, reverse=False):
                                    + b"".join(clusters)))
 
 
-def read_capture(path):
-    if not 10 * RATE * 4 <= path.stat().st_size <= 14 * RATE * 4 + 4096:
+def read_capture(path, seconds=SECONDS):
+    if not (seconds - 2) * RATE * 4 <= path.stat().st_size <= (seconds + 2) * RATE * 4 + 4096:
         raise ValueError("unexpected stereo PCM capture size")
     with wave.open(str(path), "rb") as audio:
         fmt = (audio.getframerate(), audio.getnchannels(), audio.getsampwidth())
         if fmt != (RATE, 2, 2):
             raise ValueError(f"unexpected capture format: {fmt}")
         n = audio.getnframes()
-        if not 10 * RATE <= n <= 14 * RATE:
+        if not (seconds - 2) * RATE <= n <= (seconds + 2) * RATE:
             raise ValueError(f"unexpected capture duration: {n / RATE:.3f}s")
         frames = audio.readframes(n)
     if len(frames) != n * 4 or not frames:
@@ -116,6 +116,23 @@ def identify(left, expected):
     if detected != expected:
         raise ValueError(f"did not see all three sustained track segments: {spans}")
     print(f"PCM track spans ({size / RATE:.1f}s windows): {spans}", flush=True)
+    return labels
+
+
+def check_guard(channels, labels):
+    size = RATE // 10
+    labeled = [(i, label) for i, label in enumerate(labels) if label]
+    transitions = [(a, b) for (a, x), (b, y) in zip(labeled, labeled[1:]) if x != y]
+    if len(transitions) != 2:
+        raise ValueError(f"could not verify two guarded track boundaries: {transitions}")
+    silence = []
+    for a, b in transitions:
+        zeros = [i for i in range(a + 1, b)
+                 if all(max(map(abs, ch[i*size:(i+1)*size])) <= 2 for ch in channels)]
+        if not any(v + 1 == w for v, w in zip(zeros, zeros[1:])):
+            raise ValueError(f"no two consecutive silent PCM windows at guarded boundary {(a, b)}")
+        silence.append((a, b, len(zeros)))
+    print(f"Verified silent PCM at both guarded changes: {silence}", flush=True)
 
 
 def measure_windows(samples):
@@ -150,18 +167,23 @@ def main(executable):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         source, reverse = root / "synthetic-tracks.mka", root / "reversed-tracks.mka"
+        guarded = root / "guarded-tracks.mka"
         make_fixture(source)
         make_fixture(reverse, reverse=True)
-        for name, media, tags in (("switch", source, [1, 2, 1]),
-                                  ("fixed first", source, [1]),
-                                  ("fixed second", reverse, [2])):
+        make_fixture(guarded, seconds=16)
+        for name, media, tags, option, seconds in (
+                ("switch", source, [1, 2, 1], "switch", 12),
+                ("guarded", guarded, [1, 2, 1], "guarded", 16),
+                ("fixed first", source, [1], "baseline", 12),
+                ("fixed second", reverse, [2], "baseline", 12)):
             output = root / f"{name}.wav"
-            option = "switch" if name == "switch" else "baseline"
             try:
                 subprocess.run([executable, f"--capture-ceiling-track-{option}",
                                 str(media), str(output)], env=env, timeout=35, check=True)
-                channels = read_capture(output)
-                identify(channels[0], tags)
+                channels = read_capture(output, seconds)
+                labels = identify(channels[0], tags)
+                if option == "guarded":
+                    check_guard(channels, labels)
                 for side, audio in zip("LR", channels):
                     peak, at, top, overs = measure_windows(audio)
                     print(f"{name} {side}: peak={peak:.4f} dBTP at {at:.5f}s; "
