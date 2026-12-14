@@ -362,6 +362,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
         bool commandSent = false;
         bool guardOpen = true;
         double guardRestoredAt = 0.0;
+        const bool shortGuard = qEnvironmentVariableIntValue("LIGHTPLAY_TEST_SHORT_MUTE_GUARD") == 1;
         auto requestTrack = [&](int id) {
             commandSent = false;
             if (!guarded) {
@@ -375,7 +376,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
                 app.exit(13);
                 return;
             }
-            QTimer::singleShot(750, &player, [&, id] {
+            QTimer::singleShot(shortGuard ? 100 : 750, Qt::PreciseTimer, &player, [&, id] {
                 player.setAudioTrack(id);
                 commandSent = true;
                 std::fprintf(stderr, "Guarded track command sent: %d at %.3f s\n",
@@ -385,7 +386,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
         auto restoreAudio = [&](bool final) {
             if (!guarded)
                 return;
-            QTimer::singleShot(350, &player, [&, final] {
+            QTimer::singleShot(shortGuard ? 40 : 350, Qt::PreciseTimer, &player, [&, final] {
                 player.setMuted(false);
                 if (player.isMuted()) {
                     app.exit(14);

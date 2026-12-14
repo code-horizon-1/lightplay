@@ -135,6 +135,27 @@ def check_guard(channels, labels):
     print(f"Verified silent PCM at both guarded changes: {silence}", flush=True)
 
 
+def check_short_guard(channels, labels):
+    large = RATE // 10
+    small = RATE // 100
+    labeled = [(i, label) for i, label in enumerate(labels) if label]
+    transitions = [(a, b) for (a, x), (b, y) in zip(labeled, labeled[1:]) if x != y]
+    if len(transitions) != 2:
+        raise ValueError(f"could not locate both short guard boundaries: {transitions}")
+    results = []
+    for a, b in transitions:
+        streak = longest = 0
+        for start in range(a*large, (b+1)*large, small):
+            if all(max(map(abs, ch[start:start+small])) <= 2 for ch in channels):
+                streak += 1
+                longest = max(longest, streak)
+            else:
+                streak = 0
+        results.append(longest * 10)
+    print(f"Short guard: contiguous near-silence at both joins (ms): {results}", flush=True)
+    return all(20 <= ms <= 350 for ms in results)
+
+
 def measure_windows(samples):
     # Identical reconstruction kernels, globally padded only at true file
     # endpoints. Keep the original windows straddling each diagnostic boundary.
@@ -176,19 +197,26 @@ def main(executable):
                 ("switch", source, [1, 2, 1], "switch", 12),
                 ("guarded hard mute", guarded, [1, 2, 1], "guarded", 30),
                 ("guarded ramp", guarded, [1, 2, 1], "guarded", 30),
+                ("short guarded ramp", guarded, [1, 2, 1], "guarded", 30),
                 ("fixed first", source, [1], "baseline", 12),
                 ("fixed second", reverse, [2], "baseline", 12)):
             output = root / f"{name}.wav"
             try:
                 run_env = env.copy()
                 run_env.pop("LIGHTPLAY_TEST_PCM_MUTE_RAMP", None)
-                if name == "guarded ramp":
+                run_env.pop("LIGHTPLAY_TEST_SHORT_MUTE_GUARD", None)
+                if name in ("guarded ramp", "short guarded ramp"):
                     run_env["LIGHTPLAY_TEST_PCM_MUTE_RAMP"] = "1"
+                if name == "short guarded ramp":
+                    run_env["LIGHTPLAY_TEST_SHORT_MUTE_GUARD"] = "1"
                 subprocess.run([executable, f"--capture-ceiling-track-{option}",
                                 str(media), str(output)], env=run_env, timeout=55, check=True)
                 channels = read_capture(output, seconds)
                 labels = identify(channels[0], tags)
-                if option == "guarded":
+                timing_ok = True
+                if name == "short guarded ramp":
+                    timing_ok = check_short_guard(channels, labels)
+                elif option == "guarded":
                     check_guard(channels, labels)
                 case_peaks = []
                 for side, audio in zip("LR", channels):
@@ -200,7 +228,10 @@ def main(executable):
                     ramp_passed = max(case_peaks) <= CEILING
                     print(f"Guarded ramp strict stereo result: {'PASS' if ramp_passed else 'FAIL'}",
                           flush=True)
-                failed |= max(case_peaks) > CEILING
+                if name == "short guarded ramp":
+                    print(f"Short guard timing + strict ceiling: {'PASS' if timing_ok and max(case_peaks) <= CEILING else 'FAIL'}",
+                          flush=True)
+                failed |= max(case_peaks) > CEILING or not timing_ok
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 print(f"{name}: {exc}", file=sys.stderr, flush=True)
                 failed = True
