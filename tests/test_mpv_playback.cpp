@@ -599,9 +599,11 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
     }
     const bool ahead = mode == QStringLiteral("ahead");
     const bool seek = mode.startsWith(QStringLiteral("seek-"));
-    const bool baseline = mode == QStringLiteral("off") || mode == QStringLiteral("seek-off");
+    const bool backward = mode.startsWith(QStringLiteral("back-"));
+    const bool baseline = mode == QStringLiteral("off") || mode == QStringLiteral("seek-off") ||
+                          mode == QStringLiteral("back-off");
     const bool late = mode == QStringLiteral("whole-late");
-    const bool window = mode == QStringLiteral("window") || (seek && !baseline);
+    const bool window = mode == QStringLiteral("window") || ((seek || backward) && !baseline);
     const double target = *duckTargetDb(DuckStrength::standard);
     double gain = 0.0;
     if (!ahead && !baseline) {
@@ -611,6 +613,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
         gain = result.gainCurve.gainDbAt(0.70);
     }
     bool started = false, restored = baseline || window;
+    int backwardPhase = 0;
     {
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
@@ -649,7 +652,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
         };
         auto openPrepared = [&] {
             if (window) {
-                player.setProperty("lightplay-smoke-duck-media-clock", QVariant(mode == QStringLiteral("seek-pts")));
+                player.setProperty("lightplay-smoke-duck-media-clock", QVariant(mode.endsWith(QStringLiteral("-pts"))));
                 player.setProperty("lightplay-smoke-duck-window-db", QVariant(gain));
                 player.applyAudioSettings(audio);
             } else if (!baseline && !late) {
@@ -663,8 +666,18 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
                          [&](double position) {
             if (seek && !started && position >= 0.395 && position <= 0.405 && player.isPaused()) {
                 started = true;
-                std::fprintf(stderr, "Paused seek confirmed at %.3fs\\n", position);
+                std::fprintf(stderr, "Paused seek confirmed at %.3fs\n", position);
                 player.play();
+            }
+            if (backward && started) {
+                if (backwardPhase == 0 && position >= 2.40 && position < 3.00) {
+                    backwardPhase = 1;
+                    std::fprintf(stderr, "Backward seek issued at %.3fs\n", position);
+                    player.seekSeconds(0.400);
+                } else if (backwardPhase == 1 && position >= 0.395 && position <= 0.58) {
+                    backwardPhase = 2;
+                    std::fprintf(stderr, "Backward seek observed at %.3fs\n", position);
+                }
             }
             if (!restored && started && position >= 2.25) {
                 restored = player.setRidingGainDb(0.0);
@@ -674,7 +687,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
             }
         });
         QObject::connect(&player, &lightplay::player::MpvPlayer::playbackFinished, &app,
-                         [&] { app.exit(started && restored ? 0 : 14); });
+                         [&] { app.exit(started && restored && (!backward || backwardPhase == 2) ? 0 : 14); });
         QObject::connect(&player, &lightplay::player::MpvPlayer::errorOccurred, &app,
                          [&](const QString& message) {
             std::fprintf(stderr, "%s\n", qPrintable(message));
@@ -723,7 +736,9 @@ int main(int argc, char* argv[]) {
         if ((mode != QStringLiteral("off") && mode != QStringLiteral("whole") &&
              mode != QStringLiteral("ahead") && mode != QStringLiteral("whole-late") &&
              mode != QStringLiteral("window") && mode != QStringLiteral("seek-off") &&
-             mode != QStringLiteral("seek-count") && mode != QStringLiteral("seek-pts")) || args.at(3).isEmpty() ||
+             mode != QStringLiteral("seek-count") && mode != QStringLiteral("seek-pts") &&
+             mode != QStringLiteral("back-off") && mode != QStringLiteral("back-count") &&
+             mode != QStringLiteral("back-pts")) || args.at(3).isEmpty() ||
             !qgetenv("LIGHTPLAY_TEST_POST_CEILING").isEmpty())
             return 1;
         return captureDuckStartup(app, mode, args.at(3));
