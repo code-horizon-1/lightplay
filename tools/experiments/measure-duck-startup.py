@@ -56,6 +56,27 @@ def main(exe):
                 if (abs(onset-original[0]) > RATE//50 or not -7.35 <= first_db <= -6.65 or
                     not -7.35 <= total_db <= -6.65 or abs(tail-original[3]) > 3):
                     errors.append(f"{mode} {side}")
+        # Same fixture after jumping to 0.400 s. Each clock is measured
+        # against a seeked unfiltered control; never assume buffer timing.
+        seek_reference = capture(exe, "seek-off", root / "seek-off.wav")
+        for mode in ("seek-count", "seek-pts"):
+            seek_candidate = capture(exe, mode, root / f"{mode}.wav")
+            for side, ref, candidate in zip("LR", seek_reference, seek_candidate):
+                def probe(x):
+                    if not 5.54 <= len(x)/RATE <= 5.66:
+                        raise ValueError(f"{mode} {side}: invalid seeked length {len(x)/RATE:.4f}")
+                    onset = next(i for i, v in enumerate(x) if abs(v) > 2250)
+                    if not 0.06 <= onset/RATE <= 0.14:
+                        raise ValueError(f"{mode} {side}: onset outside seek window: {onset/RATE:.4f}")
+                    return onset, max(map(abs, x[onset:onset + RATE//50])), max(map(abs,x)), max(map(abs,x[3*RATE:4*RATE]))
+                a, b = probe(ref), probe(candidate)
+                first, total = 20*log10(b[1]/a[1]), 20*log10(b[2]/a[2])
+                print(f"{mode} {side}: seeked onset {b[0]/RATE:.5f}s, first {first:.3f}dB, total {total:.3f}dB, tail {b[3]} (baseline {a[3]})",flush=True)
+                if not 18390 <= a[2] <= 18435 or not 1020 <= a[3] <= 1028 or abs(a[0]-b[0]) > RATE//50:
+                    errors.append(f"{mode} {side}: invalid matched seek reference/onset")
+                if mode == "seek-pts" and (not -7.35 <= first <= -6.65 or
+                                            not -7.35 <= total <= -6.65 or abs(b[3]-a[3]) > 3):
+                    errors.append(f"{mode} {side}: seek changed the window")
         if errors:
             raise ValueError(f"Ducking or recovery failed: {errors}")
 
