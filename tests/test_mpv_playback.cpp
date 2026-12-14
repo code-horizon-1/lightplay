@@ -334,7 +334,8 @@ int captureTransitions(QCoreApplication& app, const QString& mode, const QString
 }
 
 
-int captureTrackSwitch(QCoreApplication& app, const QString& source, const QString& destination) {
+int captureTrackSwitch(QCoreApplication& app, const QString& source, const QString& destination,
+                       bool liveSwitch) {
     QTemporaryDir temp;
     if (!temp.isValid() || !QFile::exists(source))
         return 1;
@@ -370,6 +371,15 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
             }
             const auto& first = tracks.at(0);
             const auto& second = tracks.at(1);
+            if (!liveSwitch) {
+                if (!first.selected || second.selected) {
+                    app.exit(12);
+                    return;
+                }
+                phase = 4;
+                std::fprintf(stderr, "Fixed reference track %d observed at %.3f s\n", first.id, seconds);
+                return;
+            }
             if (phase == 0 && seconds >= 2.8 && seconds <= 5.3) {
                 if (!first.selected || second.selected || first.id <= 0 || second.id <= 0) {
                     app.exit(12);
@@ -419,11 +429,13 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
-    if (args.size() == 4 && args.at(1) == QStringLiteral("--capture-ceiling-track-switch")) {
+    if (args.size() == 4 && (args.at(1) == QStringLiteral("--capture-ceiling-track-switch") ||
+                             args.at(1) == QStringLiteral("--capture-ceiling-track-baseline"))) {
         if (args.at(2).isEmpty() || args.at(3).isEmpty() ||
             qgetenv("LIGHTPLAY_TEST_POST_CEILING") != "30")
             return 1;
-        return captureTrackSwitch(app, args.at(2), args.at(3));
+        return captureTrackSwitch(app, args.at(2), args.at(3),
+                                  args.at(1) == QStringLiteral("--capture-ceiling-track-switch"));
     }
     if (args.size() == 4 && args.at(1) == QStringLiteral("--capture-ceiling-transition")) {
         const auto mode = args.at(2);

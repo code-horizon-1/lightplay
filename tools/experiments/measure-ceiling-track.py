@@ -41,8 +41,10 @@ def synth_frame(rate, channels, marker, start, loud):
     return data.tobytes()
 
 
-def make_fixture(path):
+def make_fixture(path, reverse=False):
     tracks = [(48_000, 2, TONES[0]), (44_100, 1, TONES[1])]
+    if reverse:
+        tracks.reverse()
     ebml = element("1A45DFA3",
                    uint("4286", 1) + uint("42F7", 1) + uint("42F2", 4) + uint("42F3", 8)
                    + element("4282", b"matroska") + uint("4287", 4) + uint("4285", 2))
@@ -91,7 +93,7 @@ def read_capture(path):
     return samples[0::2], samples[1::2]
 
 
-def identify(left):
+def identify(left, expected):
     size = RATE // 10
     templates = [([cos(2*pi*f*i/RATE) for i in range(size)],
                   [sin(2*pi*f*i/RATE) for i in range(size)]) for f in TONES]
@@ -111,9 +113,32 @@ def identify(left):
         else:
             spans.append((label, 1))
     detected = [label for label, count in spans if label and count >= 4]
-    if detected != [1, 2, 1]:
+    if detected != expected:
         raise ValueError(f"did not see all three sustained track segments: {spans}")
     print(f"PCM track spans ({size / RATE:.1f}s windows): {spans}", flush=True)
+
+
+def measure_windows(samples):
+    # Identical reconstruction kernels, globally padded only at true file
+    # endpoints. Keep the original windows straddling each diagnostic boundary.
+    radius = meter.RADIUS
+    padded = (0,) * radius + tuple(samples) + (0,) * (radius + 1)
+    windows = zip(*(padded[i:i + len(samples) + 1] for i in range(2 * radius + 1)))
+    step = RATE // 20
+    groups = [(0.0, 0)] * (len(samples) // step + 1)
+    for i, window in enumerate(windows):
+        frame = tuple(map(float, window))
+        reconstructed = max(abs(sum(map(float.__mul__, kernel, frame)))
+                            for kernel in meter.PHASES)
+        v = max(abs(frame[radius]), reconstructed)
+        if v > groups[i // step][0]:
+            groups[i // step] = (v, i)
+    groups.sort(reverse=True)
+    top = [(round(i / RATE, 5), round(meter.db(v), 4)) for v, i in groups[:8]]
+    worst, at = groups[0]
+    overs = sorted((round(i / RATE, 5), round(meter.db(v), 4))
+                   for v, i in groups if meter.db(v) > CEILING)
+    return meter.db(worst), at / RATE, top, overs
 
 
 def main(executable):
@@ -121,20 +146,32 @@ def main(executable):
     env = meter.diagnostic_env(CEILING)
     if env.get("LIGHTPLAY_TEST_POST_CEILING") != "30":
         raise ValueError("late ceiling experiment is not enabled")
+    failed = False
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
-        source, output = root / "synthetic-tracks.mka", root / "capture.wav"
+        source, reverse = root / "synthetic-tracks.mka", root / "reversed-tracks.mka"
         make_fixture(source)
-        subprocess.run([executable, "--capture-ceiling-track-switch", str(source), str(output)],
-                       env=env, timeout=35, check=True)
-        channels = read_capture(output)
-        identify(channels[0])
-        peaks = [meter.db(meter.peaks(ch)[1]) for ch in channels]
-        print(f"Track-switch true peaks: L={peaks[0]:.3f} R={peaks[1]:.3f} dBTP at −30 dB",
-              flush=True)
-        if max(peaks) > CEILING:
-            raise ValueError("track-switch reconstructed peak exceeded ceiling")
+        make_fixture(reverse, reverse=True)
+        for name, media, tags in (("switch", source, [1, 2, 1]),
+                                  ("fixed first", source, [1]),
+                                  ("fixed second", reverse, [2])):
+            output = root / f"{name}.wav"
+            option = "switch" if name == "switch" else "baseline"
+            try:
+                subprocess.run([executable, f"--capture-ceiling-track-{option}",
+                                str(media), str(output)], env=env, timeout=35, check=True)
+                channels = read_capture(output)
+                identify(channels[0], tags)
+                for side, audio in zip("LR", channels):
+                    peak, at, top, overs = measure_windows(audio)
+                    print(f"{name} {side}: peak={peak:.4f} dBTP at {at:.5f}s; "
+                          f"top windows={top}; over-cap windows={len(overs)} {overs[:16]}", flush=True)
+                    failed |= peak > CEILING
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                print(f"{name}: {exc}", file=sys.stderr, flush=True)
+                failed = True
+    return int(failed)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    raise SystemExit(main(sys.argv[1]))
