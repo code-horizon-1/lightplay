@@ -120,10 +120,12 @@ def main(executable):
         root = Path(tmp)
         source = root / "two-pilots.wav"
         fixture(source)
-        for label in ("off", "on", "live", "quiet", "loud-off", "loud-on", "loud", "loud-gain"):
+        for label in ("off", "on", "live", "quiet", "loud-off", "loud-on", "loud-on-100", "loud", "loud-gain"):
             mode = label if label in ("off", "on", "live") else "live"
             if label in ("loud-off", "loud-on"):
                 mode = label.split("-")[1]
+            if label == "loud-on-100":
+                mode = "on-100"
             if label == "loud-gain":
                 mode = "live-gain"
             if label not in ("off", "on", "live"):
@@ -140,7 +142,7 @@ def main(executable):
             held_captures[label] = channels
             states = []
             for side, samples in zip("LR", channels):
-                measured = [response(samples, span, label == "loud-gain" and i == 1)
+                measured = [response(samples, span, label == "loud-on-100" or (label == "loud-gain" and i == 1))
                             for i, span in enumerate(SPANS)]
                 peak, at, _, excess = track.measure_windows(samples)
                 print(f"{label} {side}: (500,2000 Hz) {measured}; maximum {peak:.4f} dBTP"
@@ -148,11 +150,12 @@ def main(executable):
                 over |= peak > CEILING
                 states.append(measured)
             observations[label] = states
-    print(f"Strict PCM ceiling (all eight complete captures): {'FAIL' if over else 'PASS'}", flush=True)
+    print(f"Strict PCM ceiling (all nine complete captures): {'FAIL' if over else 'PASS'}", flush=True)
     for side in range(2):
         for label in ("quiet", "loud", "loud-gain"):
             verify_held_transition(held_captures[label][side], label.split("-")[0],
-                                   held_captures["loud-off"][side], held_captures["loud-on"][side])
+                                   held_captures["loud-off"][side],
+                                   held_captures["loud-on-100" if label == "loud-gain" else "loud-on"][side])
         for index in range(3):
             off = observations["off"][side][index]
             on = observations["on"][side][index]
@@ -160,6 +163,10 @@ def main(executable):
             expected_gain = tuple(v / 1.3**3 for v in on) if index == 1 else off
             if not all(0.94 <= actual/target <= 1.06 for actual, target in zip(gain_eq, expected_gain)):
                 raise ValueError(f"Unexpected combined live gain + EQ: {side=} {index=} {gain_eq=} {expected_gain=}")
+            if index == 1 and not all(
+                    0.94 <= actual/target <= 1.06 for actual, target in
+                    zip(gain_eq, observations["loud-on-100"][side][index])):
+                raise ValueError(f"Live and fixed 100% EQ do not match: {side=} {gain_eq=}")
             live = observations["live"][side][index]
             expected = on if index == 1 else off
             if not (3.3 <= on[1] / off[1] <= 4.5 and
