@@ -376,7 +376,7 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
         const auto envelope = QStringLiteral("(1-%1*%2*%3)")
             .arg(depth, clampUnit(QStringLiteral("(n-12000)/11040")),
                  clampUnit(QStringLiteral("(81600-n)/16800")));
-        filters << QStringLiteral("aeval=exprs=val(ch)*%1").arg(envelope);
+        filters << QStringLiteral("aeval=exprs=val(ch)*%1:c=same").arg(envelope);
     }
 #endif
     if (settings.eqEnabled) {
