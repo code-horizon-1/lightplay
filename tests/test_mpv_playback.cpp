@@ -567,6 +567,9 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
     QTemporaryDir temp;
     if (!temp.isValid())
         return 1;
+    const bool generated = mode.startsWith(QStringLiteral("det-"));
+    const double stimulusStart = generated ? (mode.endsWith(QStringLiteral("-b")) ? 3.15 : 1.85) : 0.50;
+    const double stimulusEnd = stimulusStart + 0.85;
     const auto source = temp.filePath(QStringLiteral("duck-input.wav"));
     const auto capture = temp.filePath(QStringLiteral("duck-output.wav"));
     std::vector<float> samples;
@@ -586,7 +589,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
         out << quint32{frames*4};
         for (quint32 i = 0; i < frames; ++i) {
             const double t = static_cast<double>(i) / rate;
-            const bool loud = t >= 0.50 && t < 1.35;
+            const bool loud = t >= stimulusStart && t < stimulusEnd;
             for (double sign : {1.0, -1.0}) {
                 const auto v = static_cast<qint16>(std::lround(sign * (loud ? 18427.0 : 1024.0) *
                                        std::sin(tau * (loud ? 900.0 : 220.0) * t)));
@@ -601,18 +604,29 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
     const bool seek = mode.startsWith(QStringLiteral("seek-"));
     const bool backward = mode.startsWith(QStringLiteral("back-"));
     const bool baseline = mode == QStringLiteral("off") || mode == QStringLiteral("seek-off") ||
-                          mode == QStringLiteral("back-off");
+                          mode == QStringLiteral("back-off") || mode.startsWith(QStringLiteral("det-off-"));
     const bool late = mode == QStringLiteral("whole-late");
     const bool window = mode == QStringLiteral("window") || ((seek || backward) && !baseline);
     const double target = *duckTargetDb(DuckStrength::standard);
     double gain = 0.0;
+    QVariantList detected;
     if (!ahead && !baseline) {
         StreamingAnalyser whole(EventMapConfig{});
         whole.addChunk(samples.data(), frames);
         const auto result = whole.finalise(target, false);
-        gain = result.gainCurve.gainDbAt(0.70);
+        if (generated) {
+            if (result.map.events.size() != 1)
+                return 16;
+            const auto& event = result.map.events.front();
+            gain = std::min(0.0, target - event.peakDb);
+            std::fprintf(stderr, "Detected event %.4f -> %.4fs, gain %.3fdB\n",
+                         event.startSeconds, event.endSeconds, gain);
+            detected = {QVariant(event.startSeconds), QVariant(event.endSeconds), QVariant(gain)};
+        } else {
+            gain = result.gainCurve.gainDbAt(0.70);
+        }
     }
-    bool started = false, restored = baseline || window;
+    bool started = false, restored = baseline || window || generated;
     int backwardPhase = 0;
     {
         lightplay::player::MpvPlayer player;
@@ -651,7 +665,10 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
             }
         };
         auto openPrepared = [&] {
-            if (window) {
+            if (generated && !baseline) {
+                player.setProperty("lightplay-smoke-detected-duck-event", QVariant(detected));
+                player.applyAudioSettings(audio);
+            } else if (window) {
                 player.setProperty("lightplay-smoke-duck-media-clock", QVariant(mode.endsWith(QStringLiteral("-pts"))));
                 player.setProperty("lightplay-smoke-duck-window-db", QVariant(gain));
                 player.applyAudioSettings(audio);
@@ -738,7 +755,9 @@ int main(int argc, char* argv[]) {
              mode != QStringLiteral("window") && mode != QStringLiteral("seek-off") &&
              mode != QStringLiteral("seek-count") && mode != QStringLiteral("seek-pts") &&
              mode != QStringLiteral("back-off") && mode != QStringLiteral("back-count") &&
-             mode != QStringLiteral("back-pts")) || args.at(3).isEmpty() ||
+             mode != QStringLiteral("back-pts") && mode != QStringLiteral("det-off-a") &&
+             mode != QStringLiteral("det-pts-a") && mode != QStringLiteral("det-off-b") &&
+             mode != QStringLiteral("det-pts-b")) || args.at(3).isEmpty() ||
             !qgetenv("LIGHTPLAY_TEST_POST_CEILING").isEmpty())
             return 1;
         return captureDuckStartup(app, mode, args.at(3));
