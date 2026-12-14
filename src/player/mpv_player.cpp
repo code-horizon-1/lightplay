@@ -382,6 +382,30 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
                                      : QStringLiteral("(81600-n)/16800")));
         filters << QStringLiteral("aeval=exprs=val(ch)*%1:c=same").arg(envelope);
     }
+    // Only for measuring one analyser-detected event before attempting any
+    // production scheduler. All expression inputs are bounded numbers.
+    const auto detected = property("lightplay-smoke-detected-duck-event").toList();
+    if (detected.size() == 3) {
+        const double start = detected[0].toDouble();
+        const double end = detected[1].toDouble();
+        const double db = detected[2].toDouble();
+        if (std::isfinite(start) && std::isfinite(end) && std::isfinite(db) &&
+            start >= 0.020 && end > start && end <= 60.0 && db < 0.0 && db >= -30.0) {
+            const auto number = [](double v) { return QString::number(v, 'g', 16); };
+            // Finish attack two analyser hops before the reported event.
+            const double attackEnd = start - 0.020;
+            const double attackStart = std::max(0.0, start - 0.250);
+            const auto clampUnit = [](const QString& x) {
+                return QStringLiteral("((abs(%1)-abs((%1)-1)+1)*0.5)").arg(x);
+            };
+            const auto enter = clampUnit(QStringLiteral("(t-%1)/%2")
+                .arg(number(attackStart), number(attackEnd - attackStart)));
+            const auto leave = clampUnit(QStringLiteral("(%1-t)/0.35").arg(number(end + 0.35)));
+            const auto envelope = QStringLiteral("(1-%1*%2*%3)")
+                .arg(number(1.0-std::pow(10.0, db/20.0)), enter, leave);
+            filters << QStringLiteral("aeval=exprs=val(ch)*%1:c=same").arg(envelope);
+        }
+    }
 #endif
     if (settings.eqEnabled) {
         static constexpr int kBandFreqs[10] = {31, 63, 125, 250, 500,
