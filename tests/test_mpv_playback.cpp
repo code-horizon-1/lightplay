@@ -490,11 +490,76 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
     return QFile::copy(capture, destination) ? 0 : 8;
 }
 
+int captureLiveEq(QCoreApplication& app, const QString& mode, const QString& source,
+                  const QString& destination) {
+    QTemporaryDir temp;
+    if (!temp.isValid() || !QFile::exists(source))
+        return 1;
+    const auto capture = temp.filePath(QStringLiteral("eq-output.wav"));
+    int phase = mode == QStringLiteral("live") ? 0 : 2;
+    {
+        lightplay::player::MpvPlayer player;
+        player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
+        player.setProperty("lightplay-smoke-paced-pcm", QVariant(true));
+        player.setProperty("lightplay-smoke-pcm-rate", QVariant(48000U));
+        player.setProperty("lightplay-smoke-pcm-stereo", QVariant(true));
+        QString error;
+        if (!player.initialise(0, &error)) {
+            std::fprintf(stderr, "%s\n", qPrintable(error));
+            return 2;
+        }
+        lightplay::player::MpvPlayer::AudioSettings audio;
+        audio.ceilingEnabled = true;
+        audio.ceilingDb = -30.0;
+        audio.eqEnabled = mode == QStringLiteral("on");
+        audio.eqGainDb[6] = 12.0;
+        player.applyAudioSettings(audio);
+        player.setVolumePercent(130.0);
+        QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
+                         &app, [&](double seconds) {
+            if ((phase == 0 && seconds >= 3.5) || (phase == 1 && seconds >= 8.5)) {
+                if (seconds > (phase == 0 ? 5.1 : 10.1)) {
+                    app.exit(9);
+                    return;
+                }
+                audio.eqEnabled = phase == 0;
+                ++phase;
+                std::fprintf(stderr, "EQ %s requested at %.3fs\n",
+                             audio.eqEnabled ? "on" : "off", seconds);
+                player.applyAudioSettings(audio);
+            }
+        });
+        QObject::connect(&player, &lightplay::player::MpvPlayer::playbackFinished,
+                         &app, [&] { app.exit(phase == 2 ? 0 : 10); });
+        QObject::connect(&player, &lightplay::player::MpvPlayer::errorOccurred,
+                         &app, [&](const QString& message) {
+            std::fprintf(stderr, "%s\n", qPrintable(message));
+            app.exit(3);
+        });
+        QTimer::singleShot(0, &player, [&] {
+            if (!player.openFile(source))
+                app.exit(3);
+        });
+        QTimer::singleShot(35000, &player, [&] { app.exit(4); });
+        const auto result = app.exec();
+        if (result)
+            return result;
+    }
+    return QFile::copy(capture, destination) ? 0 : 8;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
+    if (args.size() == 5 && args.at(1) == QStringLiteral("--capture-live-eq")) {
+        const auto mode = args.at(2);
+        if ((mode != QStringLiteral("on") && mode != QStringLiteral("off") && mode != QStringLiteral("live")) ||
+            args.at(3).isEmpty() || args.at(4).isEmpty() || qgetenv("LIGHTPLAY_TEST_POST_CEILING") != "30")
+            return 1;
+        return captureLiveEq(app, mode, args.at(3), args.at(4));
+    }
     if (args.size() == 4 && (args.at(1) == QStringLiteral("--capture-ceiling-track-switch") ||
                              args.at(1) == QStringLiteral("--capture-ceiling-track-baseline") ||
                              args.at(1) == QStringLiteral("--capture-ceiling-track-guarded"))) {
