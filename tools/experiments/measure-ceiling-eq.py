@@ -18,13 +18,13 @@ meter = import_module("measure-true-peak")
 track = import_module("measure-ceiling-track")
 RATE, SECONDS, CEILING = 48000, 15, -30
 SIZE = RATE // 10
-TONES = (500, 2000)
+TONES = (500, 2000, 12000)
 TEMPLATES = [(tuple(cos(2*pi*f*i/RATE) for i in range(SIZE)),
               tuple(sin(2*pi*f*i/RATE) for i in range(SIZE))) for f in TONES]
 SPANS = ((1, 3), (6, 8), (12, 14))
 
 
-def fixture(path):
+def fixture(path, held=None):
     frames = array("h")
     for i in range(RATE * SECONDS):
         angle = 2*pi*i/RATE
@@ -32,6 +32,11 @@ def fixture(path):
         loud = offset >= RATE // 2
         ramp = min(1, offset/240, (RATE-offset-1)/240,
                    abs(offset-RATE//2)/240)
+        for start, stop in ((3, 5.9), (8, 10.9)):
+            if held is not None and start*RATE <= i < stop*RATE:
+                loud = held == "loud"
+                ramp = min(1, (i-start*RATE)/240, (stop*RATE-i)/240)
+                break
         for phase in (0, 0.31):
             sample = (11000 * sin(12000*angle + pi/4 + phase)
                       + 6500 * sin(2000*angle + phase) if loud else
@@ -59,12 +64,37 @@ def response(samples, span):
     for i in range(0, len(region)-SIZE+1, SIZE):
         section = region[i:i+SIZE]
         if 60 <= max(map(abs, section)) <= 580:
-            reference, boosted = levels(section)
+            reference, boosted, _ = levels(section)
             if 65 <= reference <= 110 and 55 <= boosted <= 410:
                 quiet.append((reference, boosted))
     if len(quiet) < 4:
         raise ValueError(f"Missing sustained two-tone quiet controls in {span}: {quiet}")
     return tuple(median(row[band] for row in quiet) for band in (0, 1))
+
+
+def verify_held_transition(samples, held):
+    # Find sustained old and new EQ signatures within a continuous signal of
+    # the requested kind; the position callback alone is not proof of DSP.
+    for start, stop, turning_on in ((3.2, 5.8, True), (8.2, 10.8, False)):
+        ratios = []
+        for index in range(round(start*RATE), round(stop*RATE)-SIZE+1, SIZE):
+            section = samples[index:index+SIZE]
+            ref, band, upper = levels(section)
+            if held == "quiet":
+                if 65 <= ref <= 110 and 60 <= max(map(abs, section)) <= 580:
+                    ratios.append(band / ref)
+            elif meter.db(max(map(abs, section))) >= CEILING - 4 and upper >= 100:
+                ratios.append(band / upper)
+        off_band, on_band = ((0.90, 1.12), (3.3, 4.25)) if held == "quiet" else (
+                            (0.49, 0.70), (1.90, 2.90))
+        old, new = (off_band, on_band) if turning_on else (on_band, off_band)
+        classified = [0 if old[0] <= r <= old[1] else 1 if new[0] <= r <= new[1] else -1
+                      for r in ratios]
+        left = next((i for i in range(len(classified)-1) if classified[i:i+2] == [0, 0]), None)
+        if left is None or not any(classified[i:i+2] == [1, 1]
+                                   for i in range(left+2, len(classified)-1)):
+            raise ValueError(f"No observed transition within held {held} content at {start}: {ratios}")
+        print(f"Held {held} EQ {'on' if turning_on else 'off'} signature verified", flush=True)
 
 
 def main(executable):
@@ -75,8 +105,12 @@ def main(executable):
         root = Path(tmp)
         source = root / "two-pilots.wav"
         fixture(source)
-        for mode in ("off", "on", "live"):
-            capture = root / f"{mode}.wav"
+        for label in ("off", "on", "live", "quiet", "loud"):
+            mode = label if label in ("off", "on", "live") else "live"
+            if label != mode:
+                source = root / f"held-{label}.wav"
+                fixture(source, label)
+            capture = root / f"{label}.wav"
             subprocess.run([executable, "--capture-live-eq", mode, str(source), str(capture)],
                            check=True, timeout=40, env=meter.diagnostic_env(CEILING))
             channels = track.read_capture(capture, SECONDS)
@@ -85,12 +119,14 @@ def main(executable):
             states = []
             for side, samples in zip("LR", channels):
                 measured = [response(samples, span) for span in SPANS]
+                if label != mode:
+                    verify_held_transition(samples, label)
                 peak, at, _, excess = track.measure_windows(samples)
-                print(f"{mode} {side}: (500,2000 Hz) {measured}; maximum {peak:.4f} dBTP"
+                print(f"{label} {side}: (500,2000 Hz) {measured}; maximum {peak:.4f} dBTP"
                       f" at {at:.5f}s; over-cap windows={excess[:12]}", flush=True)
                 over |= peak > CEILING
                 states.append(measured)
-            observations[mode] = states
+            observations[label] = states
     for side in range(2):
         for index in range(3):
             off = observations["off"][side][index]
@@ -99,7 +135,8 @@ def main(executable):
             expected = on if index == 1 else off
             if not (3.3 <= on[1] / off[1] <= 4.5 and
                     0.90 <= on[0] / off[0] <= 1.12 and
-                    all(0.90 <= live[k]/expected[k] <= 1.10 for k in range(2))):
+                    all(0.90 <= observations[label][side][index][k]/expected[k] <= 1.10
+                        for k in range(2) for label in ("live", "quiet", "loud"))):
                 raise ValueError(f"Wrong measured EQ response: {side=} {index=} {off=} {on=} {live=}")
     print(f"Matched EQ response off/on/off: PASS; strict PCM ceiling: {'FAIL' if over else 'PASS'}",
           flush=True)
