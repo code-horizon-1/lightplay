@@ -363,6 +363,9 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
         bool guardOpen = true;
         double guardRestoredAt = 0.0;
         const bool shortGuard = qEnvironmentVariableIntValue("LIGHTPLAY_TEST_SHORT_MUTE_GUARD") == 1;
+        const double guardOffset = shortGuard
+            ? std::clamp(qEnvironmentVariableIntValue("LIGHTPLAY_TEST_SHORT_GUARD_OFFSET_MS"),
+                         0, 2000) / 1000.0 : 0.0;
         auto requestTrack = [&](int id) {
             commandSent = false;
             if (!guarded) {
@@ -425,7 +428,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
                 std::fprintf(stderr, "Fixed reference track %d observed at %.3f s\n", first.id, seconds);
                 return;
             }
-            if (phase == 0 && seconds >= 2.8 && seconds <= 5.3) {
+            if (phase == 0 && seconds >= 2.8 + guardOffset && seconds <= 5.3 + guardOffset) {
                 if (!first.selected || second.selected || first.id <= 0 || second.id <= 0) {
                     app.exit(12);
                     return;
@@ -439,7 +442,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
                 phase = 2;
                 std::fprintf(stderr, "Track %d observed at %.3f s\n", otherId, seconds);
                 restoreAudio(false);
-            } else if (phase == 2 && guardOpen && seconds >= (guarded ? std::max(8.4, guardRestoredAt + 0.5) : 6.9) &&
+            } else if (phase == 2 && guardOpen && seconds >= (guarded ? std::max(8.4 + guardOffset, guardRestoredAt + 0.5) : 6.9) &&
                        seconds <= (guarded ? 20.0 : 9.4)) {
                 phase = 3;
                 std::fprintf(stderr, "Track %d -> %d requested at %.3f s\n", otherId, initialId, seconds);

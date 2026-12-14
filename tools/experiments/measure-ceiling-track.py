@@ -198,6 +198,8 @@ def main(executable):
                 ("guarded hard mute", guarded, [1, 2, 1], "guarded", 30),
                 ("guarded ramp", guarded, [1, 2, 1], "guarded", 30),
                 ("short guarded ramp", guarded, [1, 2, 1], "guarded", 30),
+                ("short guarded ramp +700ms", guarded, [1, 2, 1], "guarded", 30),
+                ("short guarded ramp +1300ms", guarded, [1, 2, 1], "guarded", 30),
                 ("fixed first", source, [1], "baseline", 12),
                 ("fixed second", reverse, [2], "baseline", 12)):
             output = root / f"{name}.wav"
@@ -205,16 +207,17 @@ def main(executable):
                 run_env = env.copy()
                 run_env.pop("LIGHTPLAY_TEST_PCM_MUTE_RAMP", None)
                 run_env.pop("LIGHTPLAY_TEST_SHORT_MUTE_GUARD", None)
-                if name in ("guarded ramp", "short guarded ramp"):
+                if name == "guarded ramp" or name.startswith("short guarded ramp"):
                     run_env["LIGHTPLAY_TEST_PCM_MUTE_RAMP"] = "1"
-                if name == "short guarded ramp":
+                if name.startswith("short guarded ramp"):
                     run_env["LIGHTPLAY_TEST_SHORT_MUTE_GUARD"] = "1"
+                    run_env["LIGHTPLAY_TEST_SHORT_GUARD_OFFSET_MS"] = name.split("+")[-1][:-2] if "+" in name else "0"
                 subprocess.run([executable, f"--capture-ceiling-track-{option}",
                                 str(media), str(output)], env=run_env, timeout=55, check=True)
                 channels = read_capture(output, seconds)
                 labels = identify(channels[0], tags)
                 timing_ok = True
-                if name == "short guarded ramp":
+                if name.startswith("short guarded ramp"):
                     timing_ok = check_short_guard(channels, labels)
                 elif option == "guarded":
                     check_guard(channels, labels)
@@ -228,8 +231,8 @@ def main(executable):
                     ramp_passed = max(case_peaks) <= CEILING
                     print(f"Guarded ramp strict stereo result: {'PASS' if ramp_passed else 'FAIL'}",
                           flush=True)
-                if name == "short guarded ramp":
-                    print(f"Short guard timing + strict ceiling: {'PASS' if timing_ok and max(case_peaks) <= CEILING else 'FAIL'}",
+                if name.startswith("short guarded ramp"):
+                    print(f"{name} timing + strict ceiling: {'PASS' if timing_ok and max(case_peaks) <= CEILING else 'FAIL'}",
                           flush=True)
                 failed |= max(case_peaks) > CEILING or not timing_ok
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
