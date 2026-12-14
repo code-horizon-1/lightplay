@@ -171,28 +171,42 @@ def main(executable):
         make_fixture(source)
         make_fixture(reverse, reverse=True)
         make_fixture(guarded, seconds=22)
+        ramp_passed = False
         for name, media, tags, option, seconds in (
                 ("switch", source, [1, 2, 1], "switch", 12),
-                ("guarded", guarded, [1, 2, 1], "guarded", 22),
+                ("guarded hard mute", guarded, [1, 2, 1], "guarded", 22),
+                ("guarded ramp", guarded, [1, 2, 1], "guarded", 22),
                 ("fixed first", source, [1], "baseline", 12),
                 ("fixed second", reverse, [2], "baseline", 12)):
             output = root / f"{name}.wav"
             try:
+                run_env = env.copy()
+                run_env.pop("LIGHTPLAY_TEST_PCM_MUTE_RAMP", None)
+                if name == "guarded ramp":
+                    run_env["LIGHTPLAY_TEST_PCM_MUTE_RAMP"] = "1"
                 subprocess.run([executable, f"--capture-ceiling-track-{option}",
-                                str(media), str(output)], env=env, timeout=42, check=True)
+                                str(media), str(output)], env=run_env, timeout=42, check=True)
                 channels = read_capture(output, seconds)
                 labels = identify(channels[0], tags)
                 if option == "guarded":
                     check_guard(channels, labels)
+                case_peaks = []
                 for side, audio in zip("LR", channels):
                     peak, at, top, overs = measure_windows(audio)
                     print(f"{name} {side}: peak={peak:.4f} dBTP at {at:.5f}s; "
                           f"top windows={top}; over-cap windows={len(overs)} {overs[:16]}", flush=True)
-                    failed |= peak > CEILING
+                    case_peaks.append(peak)
+                if name == "guarded ramp":
+                    ramp_passed = max(case_peaks) <= CEILING
+                    print(f"Guarded ramp strict stereo result: {'PASS' if ramp_passed else 'FAIL'}",
+                          flush=True)
+                failed |= max(case_peaks) > CEILING
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 print(f"{name}: {exc}", file=sys.stderr, flush=True)
                 failed = True
-    return int(failed)
+    if not ramp_passed:
+        print("No verified ramp pass", file=sys.stderr, flush=True)
+    return int(failed or not ramp_passed)
 
 
 if __name__ == "__main__":

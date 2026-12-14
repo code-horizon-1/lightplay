@@ -1,3 +1,89 @@
+diff --git a/audio/out/ao.c b/audio/out/ao.c
+index 4e5e9e3..802ecb2 100644
+--- a/audio/out/ao.c
++++ b/audio/out/ao.c
+@@ -241,6 +241,15 @@ static struct ao *ao_init(bool probing, struct mpv_global *global,
+     }
+     ao->driver_initialized = true;
+ 
++    const char *ramp = getenv("LIGHTPLAY_TEST_PCM_MUTE_RAMP");
++    ao->lightplay_mute_ramp = ramp && strcmp(ramp, "1") == 0 &&
++        strcmp(ao->driver->name, "pcm") == 0 && ao->format == AF_FORMAT_S16;
++    if (ao->lightplay_mute_ramp) {
++        ao->lightplay_ramp_count = MPMAX(1, ao->samplerate / 200); // 5 ms
++        MP_WARN(ao, "LightPlay experimental PCM mute ramp: %d frames.\n",
++                ao->lightplay_ramp_count);
++    }
++
+     ao->sstride = af_fmt_to_bytes(ao->format);
+     ao->num_planes = 1;
+     if (af_fmt_is_planar(ao->format)) {
+@@ -652,8 +661,49 @@ static void process_plane(struct ao *ao, void *data, int num_samples)
+     }
+ }
+ 
++// S16 interleaved PCM test sink only; deliberately not an output-driver change.
++static void lightplay_process_mute_ramp(struct ao *ao, int16_t *data, int frames)
++{
++    float target = atomic_load_explicit(&ao->gain, memory_order_relaxed);
++    // At this test stage nothing downstream of the limiter may boost the PCM.
++    target = isfinite(target) ? MPCLAMP(target, 0.0f, 1.0f) : 0.0f;
++    if (!ao->lightplay_ramp_started) {
++        ao->lightplay_ramp_started = true;
++        ao->lightplay_ramp_level = ao->lightplay_ramp_target = target;
++        ao->lightplay_ramp_pos = ao->lightplay_ramp_count;
++    } else if (target != ao->lightplay_ramp_target) {
++        ao->lightplay_ramp_origin = ao->lightplay_ramp_level;
++        ao->lightplay_ramp_target = target;
++        ao->lightplay_ramp_pos = 0;
++    }
++
++    const int channels = ao->channels.num;
++    int i = 0;
++    for (; i < frames && ao->lightplay_ramp_pos < ao->lightplay_ramp_count; i++) {
++        float t = (float)++ao->lightplay_ramp_pos / ao->lightplay_ramp_count;
++        float smooth = t * t * (3.0f - 2.0f * t);
++        float level = ao->lightplay_ramp_origin +
++            (target - ao->lightplay_ramp_origin) * smooth;
++        ao->lightplay_ramp_level = MPCLAMP(level, 0.0f, 1.0f);
++        for (int c = 0; c < channels; c++)
++            data[i * channels + c] = lrintf(data[i * channels + c] * ao->lightplay_ramp_level);
++    }
++    if (i == frames || target == 1.0f)
++        return;
++    if (target == 0.0f) {
++        memset(data + i * channels, 0, (size_t)(frames - i) * channels * sizeof(*data));
++    } else {
++        for (int n = i * channels; n < frames * channels; n++)
++            data[n] = lrintf(data[n] * target);
++    }
++}
++
+ void ao_post_process_data(struct ao *ao, void **data, int num_samples)
+ {
++    if (ao->lightplay_mute_ramp) {
++        lightplay_process_mute_ramp(ao, data[0], num_samples);
++        return;
++    }
+     bool planar = af_fmt_is_planar(ao->format);
+     int planes = planar ? ao->channels.num : 1;
+     int plane_samples = num_samples * (planar ? 1: ao->channels.num);
+diff --git a/audio/out/internal.h b/audio/out/internal.h
+index 85fa777..dee018c 100644
+--- a/audio/out/internal.h
++++ b/audio/out/internal.h
+@@ -67,6 +67,11 @@ struct ao {
+     // Float gain multiplicator
+     _Atomic float gain;
+ 
++    // Optional synthetic PCM experiment; accessed under the output buffer lock.
++    bool lightplay_mute_ramp, lightplay_ramp_started;
++    float lightplay_ramp_level, lightplay_ramp_origin, lightplay_ramp_target;
++    int lightplay_ramp_pos, lightplay_ramp_count;
++
+     int buffer;
+     double def_buffer;
+     struct buffer_state *buffer_state;
 diff --git a/filters/f_output_chain.c b/filters/f_output_chain.c
 index e42c7a1..2198bfd 100644
 --- a/filters/f_output_chain.c
