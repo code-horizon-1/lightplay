@@ -142,5 +142,31 @@ def main(exe):
             raise ValueError(f"Ducking or recovery failed: {errors}")
 
 
+def detected_main(exe):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for label, onset in (("a", 1.85), ("b", 3.15)):
+            ref = capture(exe, "det-off-" + label, root / ("reference-" + label + ".wav"))
+            candidate = capture(exe, "det-pts-" + label, root / ("detected-" + label + ".wav"))
+            for side, a, b in zip("LR", ref, candidate):
+                def probe(samples):
+                    if not 5.94 <= len(samples)/RATE <= 6.06:
+                        raise ValueError(f"Unexpected generated fixture duration: {len(samples)/RATE}s")
+                    first = next(i for i,v in enumerate(samples) if abs(v) > 2250)
+                    if abs(first/RATE-onset) > 0.02:
+                        raise ValueError(f"Unexpected first loud moment: {first/RATE}")
+                    lo, hi = int((onset-0.60)*RATE), int((onset-0.35)*RATE)
+                    tail = samples[int((onset+1.40)*RATE):int((onset+2.20)*RATE)]
+                    return first, max(map(abs,samples[first:first+RATE//50])), max(map(abs,samples)), max(map(abs,samples[lo:hi])), max(map(abs,tail))
+                x,y = probe(a),probe(b)
+                first, peak = 20*log10(y[1]/x[1]), 20*log10(y[2]/x[2])
+                print(f"Detected {label} {side}: onset {y[0]/RATE:.5f}s, first {first:.3f}dB, peak {peak:.3f}dB, early {y[3]}, tail {y[4]}",flush=True)
+                if (not 18390 <= x[1] <= 18435 or not 18390 <= x[2] <= 18435 or
+                    not 1020 <= x[3] <= 1028 or not 1020 <= x[4] <= 1028 or
+                    abs(x[0]-y[0]) > RATE//50 or not -7.35 <= first <= -6.65 or not -7.35 <= peak <= -6.65 or
+                    abs(x[3]-y[3]) > 3 or abs(x[4]-y[4]) > 3):
+                    raise ValueError(f"Failed automatically detected event {label} {side}")
+
+
 if __name__ == "__main__":
-    main(sys.argv[1])
+    (detected_main if "--detected-only" in sys.argv[2:] else main)(sys.argv[1])
