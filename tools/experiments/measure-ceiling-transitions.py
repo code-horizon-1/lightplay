@@ -28,7 +28,7 @@ def read_capture(path):
 
 
 def check(samples, mode, expected_seek_duration=None):
-    if mode == "mute" and not 5.7 * RATE <= len(samples) <= 6.15 * RATE:
+    if mode == "mute" and not 8.9 * RATE <= len(samples) <= 9.15 * RATE:
         raise ValueError(f"mute capture duration unexpected: {len(samples) / RATE:.3f}s")
     if mode == "seek":
         seconds = len(samples) / RATE

@@ -26,7 +26,7 @@
 namespace {
 
 bool writeFixture(const QString& path, bool measure = false, bool liveChange = false, bool intersample = false, quint32 diagnosticRate = 48000U,
-                  const QString& stereoFixture = {}) {
+                  const QString& stereoFixture = {}, bool extendedLoud = false) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         return false;
@@ -37,7 +37,7 @@ bool writeFixture(const QString& path, bool measure = false, bool liveChange = f
     const quint32 sampleRate = measure ? diagnosticRate : 8000U;
     const quint16 channels = stereoFixture.isEmpty() ? quint16{1} : quint16{2};
     const quint16 blockAlign = static_cast<quint16>(channels * 2U);
-    const quint32 sampleCount = sampleRate * (liveChange ? 6U : 4U);
+    const quint32 sampleCount = sampleRate * (extendedLoud ? 9U : liveChange ? 6U : 4U);
     const quint32 dataBytes = sampleCount * blockAlign;
     wav.writeRawData("RIFF", 4);
     wav << quint32{36 + dataBytes};
@@ -50,7 +50,7 @@ bool writeFixture(const QString& path, bool measure = false, bool liveChange = f
         // Nonzero, low-amplitude tone, synthetic and copyright-free.
         const qint16 peak = measure
             ? (i >= (liveChange ? 3U : 1U) * sampleRate &&
-               i < (liveChange ? 5U : 3U) * sampleRate ? qint16{29000} : qint16{128})
+               i < (extendedLoud ? 8U : liveChange ? 5U : 3U) * sampleRate ? qint16{29000} : qint16{128})
             : qint16{1024};
         // Each (+,+,-,-) cycle is a 12 kHz tone sampled halfway between peaks.
         const bool positive = intersample ? i % 4 < 2 : i % 20 < 10;
@@ -243,10 +243,11 @@ int captureTransitions(QCoreApplication& app, const QString& mode, const QString
     QTemporaryDir temp;
     const auto source = temp.filePath(QStringLiteral("transitions-input.wav"));
     const auto capture = temp.filePath(QStringLiteral("transitions-output.wav"));
-    if (!temp.isValid() || !writeFixture(source, true, true, true))
-        return 1;
-
     const bool mute = mode == QStringLiteral("mute");
+    // The mute-only fixture leaves ample loud audio after the unmute command
+    // even if the file sink has prebuffered up to the old five-second boundary.
+    if (!temp.isValid() || !writeFixture(source, true, true, true, 48000U, {}, mute))
+        return 1;
     int phase = 0;
     double lastSeconds = -1.0;
     {
