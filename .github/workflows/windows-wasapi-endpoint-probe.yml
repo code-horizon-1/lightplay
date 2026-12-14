@@ -36,6 +36,18 @@ jobs:
         run: |
           Get-Service Audiosrv,AudioEndpointBuilder -ErrorAction SilentlyContinue |
             Select-Object Name,Status,StartType | Format-Table
+          Get-PnpDevice -PresentOnly -Class AudioEndpoint,MEDIA -ErrorAction SilentlyContinue |
+            Select-Object Class,Status,FriendlyName | Format-Table
+          if ('${{ matrix.image }}' -eq 'windows-2022') {
+            foreach ($name in 'AudioEndpointBuilder','Audiosrv') {
+              $service = Get-Service $name
+              if ($service.Status -ne 'Running') {
+                Start-Service $name -ErrorAction Stop
+                (Get-Service $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(10))
+              }
+            }
+            Get-Service Audiosrv,AudioEndpointBuilder | Select-Object Name,Status | Format-Table
+          }
           .\probe-wasapi.exe
           if ($LASTEXITCODE -eq 2) {
             Write-Output '### No default WASAPI render device; endpoint measurement is unavailable on this runner.' >> $env:GITHUB_STEP_SUMMARY
