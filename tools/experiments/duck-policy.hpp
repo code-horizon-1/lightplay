@@ -24,7 +24,7 @@ enum class DuckStrength { off, gentle, standard, strong };
 inline constexpr double kCandidateScanLeadSeconds = 20.0;
 
 inline constexpr double kMinimumStartupLeadSeconds = 2.0;
-inline constexpr double kClockResolutionSeconds = 0.02;
+inline constexpr double kMinSteadyDecodeChunkSeconds = 2.0;
 
 // The worker budgets the end of each decode request, not its start.
 // A zero-length request means wait/finished and must not be decoded.
@@ -38,8 +38,8 @@ inline constexpr double kClockResolutionSeconds = 0.02;
                                     kCandidateScanLeadSeconds + (playhead-start)});
     if (length <= 0.0)
         return 0.0;
-    if (length < kClockResolutionSeconds && length < duration-start)
-        return 0.0; // avoid a busy loop on tiny budget fragments, but finish the EOF tail
+    if (length < kMinSteadyDecodeChunkSeconds && length < duration-start)
+        return 0.0; // avoid frequent decoder restarts, but finish the EOF tail
     return length;
 }
 
