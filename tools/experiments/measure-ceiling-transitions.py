@@ -1,6 +1,7 @@
 """Measure synthetic PCM captured across actual player commands."""
 from importlib import import_module
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ CEILING = -30
 
 
 def read_capture(path):
-    if not 4 * RATE * 2 <= path.stat().st_size <= 9 * RATE * 2:
+    if not 4 * RATE * 2 <= path.stat().st_size <= 12 * RATE * 2 + 4096:
         raise ValueError("unexpected PCM capture byte count")
     with wave.open(str(path), "rb") as audio:
         fmt = (audio.getframerate(), audio.getnchannels(), audio.getsampwidth())
@@ -26,11 +27,19 @@ def read_capture(path):
     return struct.unpack(f"<{count}h", frames)
 
 
-def check(samples, mode):
+def check(samples, mode, expected_seek_duration=None):
     if mode == "mute" and not 5.7 * RATE <= len(samples) <= 6.15 * RATE:
         raise ValueError(f"mute capture duration unexpected: {len(samples) / RATE:.3f}s")
-    if mode == "seek" and not 5.1 * RATE <= len(samples) <= 8.0 * RATE:
-        raise ValueError(f"seek capture duration unexpected: {len(samples) / RATE:.3f}s")
+    if mode == "seek":
+        seconds = len(samples) / RATE
+        # PCM output can contain samples already written ahead of playback time.
+        # Use the observed discontinuities rather than a fixed upper bound.
+        if expected_seek_duration is None or not 5.1 <= seconds <= 11.5 \
+                or abs(seconds - expected_seek_duration) > 1.1:
+            raise ValueError(f"seek capture duration unexpected: {seconds:.3f}s; "
+                             f"clock estimate={expected_seek_duration}")
+        print(f"seek duration: PCM={seconds:.3f}s; clock estimate={expected_seek_duration:.3f}s",
+              flush=True)
     buckets = [max(map(abs, samples[i:i + RATE // 20]))
                for i in range(0, len(samples) - RATE // 20 + 1, RATE // 20)]
     loud = [i for i, level in enumerate(buckets) if level > 560]
@@ -66,9 +75,19 @@ def main(executable):
         for mode in ("seek", "mute"):
             out = Path(base) / f"{mode}.wav"
             try:
-                subprocess.run([executable, "--capture-ceiling-transition", mode, str(out)],
-                               env=env, timeout=25, check=True)
-                check(read_capture(out), mode)
+                proc = subprocess.run([executable, "--capture-ceiling-transition", mode, str(out)],
+                                      env=env, timeout=25, text=True, errors="replace",
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                print(proc.stdout, end="", flush=True)
+                proc.check_returncode()
+                expected = None
+                if mode == "seek":
+                    positions = {int(phase): float(at) for phase, at in
+                                 re.findall(r"Seek phase ([0-3]): position ([0-9.]+) s", proc.stdout)}
+                    if set(positions) != {0, 1, 2, 3}:
+                        raise ValueError(f"unverified seek clocks: {positions}")
+                    expected = 6.0 + positions[0] - positions[1] + positions[2] - positions[3]
+                check(read_capture(out), mode, expected)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 failed += 1
                 print(f"{mode}: {exc}", file=sys.stderr, flush=True)
