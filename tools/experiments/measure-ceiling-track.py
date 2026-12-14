@@ -179,12 +179,23 @@ def measure_windows(samples):
     return meter.db(worst), at / RATE, top, overs
 
 
+def comparison_reproduced(labels, per_channel_overs):
+    # Marker windows are 100 ms wide. A hard-mute comparison can overshoot
+    # at either end of its silence interval, not only at the new-track edge.
+    active = [(i, value) for i, value in enumerate(labels) if value]
+    edges = [(a, b) for (a, x), (b, y) in zip(active, active[1:]) if x != y]
+    seconds = [at for overs in per_channel_overs for at, _ in overs]
+    return any(abs(at - (a + 1) / 10) <= 0.15 or abs(at - b / 10) <= 0.15
+               for at in seconds for a, b in edges)
+
+
 def main(executable):
     meter.calibrate()
     env = meter.diagnostic_env(CEILING)
     if env.get("LIGHTPLAY_TEST_POST_CEILING") != "30":
         raise ValueError("late ceiling experiment is not enabled")
-    failed = False
+    candidate_failed = False
+    comparison_failed = False
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         source, reverse = root / "synthetic-tracks.mka", root / "reversed-tracks.mka"
@@ -202,6 +213,7 @@ def main(executable):
                 ("short guarded ramp +1300ms", guarded, [1, 2, 1], "guarded", 30),
                 ("fixed first", source, [1], "baseline", 12),
                 ("fixed second", reverse, [2], "baseline", 12)):
+            comparison = name in {"switch", "guarded hard mute"}
             output = root / f"{name}.wav"
             try:
                 run_env = env.copy()
@@ -221,12 +233,13 @@ def main(executable):
                     timing_ok = check_short_guard(channels, labels)
                 elif option == "guarded":
                     check_guard(channels, labels)
-                case_peaks = []
+                case_peaks, case_overs = [], []
                 for side, audio in zip("LR", channels):
                     peak, at, top, overs = measure_windows(audio)
                     print(f"{name} {side}: peak={peak:.4f} dBTP at {at:.5f}s; "
                           f"top windows={top}; over-cap windows={len(overs)} {overs[:16]}", flush=True)
                     case_peaks.append(peak)
+                    case_overs.append(overs)
                 if name == "guarded ramp":
                     ramp_passed = max(case_peaks) <= CEILING
                     print(f"Guarded ramp strict stereo result: {'PASS' if ramp_passed else 'FAIL'}",
@@ -234,13 +247,26 @@ def main(executable):
                 if name.startswith("short guarded ramp"):
                     print(f"{name} timing + strict ceiling: {'PASS' if timing_ok and max(case_peaks) <= CEILING else 'FAIL'}",
                           flush=True)
-                failed |= max(case_peaks) > CEILING or not timing_ok
+                if comparison:
+                    reproduced = comparison_reproduced(labels, case_overs)
+                    print(f"Comparison {name}: {'expected overshoot detected' if reproduced else 'INCONCLUSIVE: expected near-join overshoot missing'}",
+                          flush=True)
+                    comparison_failed |= not reproduced
+                else:
+                    candidate_failed |= max(case_peaks) > CEILING or not timing_ok
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 print(f"{name}: {exc}", file=sys.stderr, flush=True)
-                failed = True
+                if comparison:
+                    comparison_failed = True
+                else:
+                    candidate_failed = True
     if not ramp_passed:
         print("No verified ramp pass", file=sys.stderr, flush=True)
-    return int(failed or not ramp_passed)
+    candidate_failed |= not ramp_passed
+    print(f"Candidate strict gate: {'FAIL' if candidate_failed else 'PASS'}", flush=True)
+    print(f"Expected-overshoot comparisons: {'INCONCLUSIVE' if comparison_failed else 'PASS'}",
+          flush=True)
+    return int(candidate_failed or comparison_failed)
 
 
 if __name__ == "__main__":
