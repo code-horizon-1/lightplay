@@ -1,0 +1,25 @@
+name: Duck-only independence characterization
+on:
+  push:
+    branches: [dot/experiment-ducking-independence]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  characterization:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Configure and build the core without UI or playback dependencies
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLIGHTPLAY_BUILD_UI=OFF -DLIGHTPLAY_BUILD_TESTS=ON -DLIGHTPLAY_WITH_LIBMPV=OFF
+          cmake --build build --config Release --parallel 2
+      - name: Verify planner diagnostics and core regressions
+        run: ctest --test-dir build -C Release --verbose
