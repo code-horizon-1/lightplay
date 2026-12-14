@@ -598,9 +598,10 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
             return 2;
     }
     const bool ahead = mode == QStringLiteral("ahead");
-    const bool baseline = mode == QStringLiteral("off");
+    const bool seek = mode.startsWith(QStringLiteral("seek-"));
+    const bool baseline = mode == QStringLiteral("off") || mode == QStringLiteral("seek-off");
     const bool late = mode == QStringLiteral("whole-late");
-    const bool window = mode == QStringLiteral("window");
+    const bool window = mode == QStringLiteral("window") || (seek && !baseline);
     const double target = *duckTargetDb(DuckStrength::standard);
     double gain = 0.0;
     if (!ahead && !baseline) {
@@ -639,11 +640,16 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
             }
             std::fprintf(stderr, "%s play released with initial %.3fdB gain at %.3fs\n",
                          qPrintable(mode), gain, player.positionSeconds());
-            started = true;
-            player.play();
+            if (seek) {
+                player.seekSeconds(0.400);
+            } else {
+                started = true;
+                player.play();
+            }
         };
         auto openPrepared = [&] {
             if (window) {
+                player.setProperty("lightplay-smoke-duck-media-clock", QVariant(mode == QStringLiteral("seek-pts")));
                 player.setProperty("lightplay-smoke-duck-window-db", QVariant(gain));
                 player.applyAudioSettings(audio);
             } else if (!baseline && !late) {
@@ -655,6 +661,11 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
         QObject::connect(&player, &lightplay::player::MpvPlayer::fileLoaded, &app, arm);
         QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged, &app,
                          [&](double position) {
+            if (seek && !started && position >= 0.395 && position <= 0.405 && player.isPaused()) {
+                started = true;
+                std::fprintf(stderr, "Paused seek confirmed at %.3fs\\n", position);
+                player.play();
+            }
             if (!restored && started && position >= 2.25) {
                 restored = player.setRidingGainDb(0.0);
                 if (!restored)
@@ -711,7 +722,8 @@ int main(int argc, char* argv[]) {
         const auto mode = args.at(2);
         if ((mode != QStringLiteral("off") && mode != QStringLiteral("whole") &&
              mode != QStringLiteral("ahead") && mode != QStringLiteral("whole-late") &&
-             mode != QStringLiteral("window")) || args.at(3).isEmpty() ||
+             mode != QStringLiteral("window") && mode != QStringLiteral("seek-off") &&
+             mode != QStringLiteral("seek-count") && mode != QStringLiteral("seek-pts")) || args.at(3).isEmpty() ||
             !qgetenv("LIGHTPLAY_TEST_POST_CEILING").isEmpty())
             return 1;
         return captureDuckStartup(app, mode, args.at(3));
