@@ -55,7 +55,7 @@ def levels(segment):
                  for c, s in TEMPLATES)
 
 
-def response(samples, span):
+def response(samples, span, lower_gain=False):
     start, end = (v*RATE for v in span)
     region = samples[start:end]
     if meter.db(max(map(abs, region))) < CEILING - 4.0:
@@ -65,7 +65,8 @@ def response(samples, span):
         section = region[i:i+SIZE]
         if 60 <= max(map(abs, section)) <= 580:
             reference, boosted, _ = levels(section)
-            if 65 <= reference <= 110 and 55 <= boosted <= 410:
+            if ((31 if lower_gain else 65) <= reference <= (55 if lower_gain else 110)
+                    and 55 <= boosted <= 410):
                 quiet.append((reference, boosted))
     if len(quiet) < 4:
         raise ValueError(f"Missing sustained two-tone quiet controls in {span}: {quiet}")
@@ -119,10 +120,12 @@ def main(executable):
         root = Path(tmp)
         source = root / "two-pilots.wav"
         fixture(source)
-        for label in ("off", "on", "live", "quiet", "loud-off", "loud-on", "loud"):
+        for label in ("off", "on", "live", "quiet", "loud-off", "loud-on", "loud", "loud-gain"):
             mode = label if label in ("off", "on", "live") else "live"
             if label in ("loud-off", "loud-on"):
                 mode = label.split("-")[1]
+            if label == "loud-gain":
+                mode = "live-gain"
             if label not in ("off", "on", "live"):
                 held = label.split("-")[0]
                 source = root / f"held-{held}.wav"
@@ -137,21 +140,26 @@ def main(executable):
             held_captures[label] = channels
             states = []
             for side, samples in zip("LR", channels):
-                measured = [response(samples, span) for span in SPANS]
+                measured = [response(samples, span, label == "loud-gain" and i == 1)
+                            for i, span in enumerate(SPANS)]
                 peak, at, _, excess = track.measure_windows(samples)
                 print(f"{label} {side}: (500,2000 Hz) {measured}; maximum {peak:.4f} dBTP"
                       f" at {at:.5f}s; over-cap windows={excess[:12]}", flush=True)
                 over |= peak > CEILING
                 states.append(measured)
             observations[label] = states
-    print(f"Strict PCM ceiling (all seven complete captures): {'FAIL' if over else 'PASS'}", flush=True)
+    print(f"Strict PCM ceiling (all eight complete captures): {'FAIL' if over else 'PASS'}", flush=True)
     for side in range(2):
-        for held in ("quiet", "loud"):
-            verify_held_transition(held_captures[held][side], held,
+        for label in ("quiet", "loud", "loud-gain"):
+            verify_held_transition(held_captures[label][side], label.split("-")[0],
                                    held_captures["loud-off"][side], held_captures["loud-on"][side])
         for index in range(3):
             off = observations["off"][side][index]
             on = observations["on"][side][index]
+            gain_eq = observations["loud-gain"][side][index]
+            expected_gain = tuple(v / 1.3**3 for v in on) if index == 1 else off
+            if not all(0.94 <= actual/target <= 1.06 for actual, target in zip(gain_eq, expected_gain)):
+                raise ValueError(f"Unexpected combined live gain + EQ: {side=} {index=} {gain_eq=} {expected_gain=}")
             live = observations["live"][side][index]
             expected = on if index == 1 else off
             if not (3.3 <= on[1] / off[1] <= 4.5 and
