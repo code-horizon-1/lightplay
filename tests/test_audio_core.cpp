@@ -1266,3 +1266,74 @@ LP_TEST(limiter_recovers_quiet_audio_after_sustained_plateau) {
         }
     }
 }
+
+
+// Characterize the core without a limiter or levelling in the signal path.
+// The current UI passes -1 dB when the separate fixed ceiling is off.
+// A -12 dB detector target below is an experimental control, not a user setting.
+LP_TEST(duck_only_policy_characterization_without_output_limiter) {
+    using namespace lightplay::analysis;
+    constexpr std::size_t rate = 48000;
+    constexpr std::size_t duration = 14;
+    const std::size_t frames = rate * duration;
+    std::vector<float> pcm(frames * 2);
+    for (std::size_t i = 0; i < frames; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(rate);
+        const bool loud = (t >= 5.0 && t < 5.55) || (t >= 10.25 && t < 10.33);
+        const double db = loud ? -5.0 : -30.0;
+        const double hz = loud ? 900.0 : 220.0;
+        const double value = dbToLinear(db) * std::sin(2.0 * kPi * hz * t);
+        pcm[i * 2] = static_cast<float>(value);
+        pcm[i * 2 + 1] = static_cast<float>(value * 0.95);
+    }
+    StreamingAnalyser whole(EventMapConfig{});
+    RealtimeConfig asWired;
+    asWired.ceilingDb = -1.0;
+    RealtimeConfig independent;
+    independent.ceilingDb = -12.0;
+    RealtimePlanner stock(asWired);
+    RealtimePlanner probe(independent);
+    auto feed = [&](std::size_t first, std::size_t end) {
+        const double t = static_cast<double>(first) / static_cast<double>(rate);
+        const auto* input = pcm.data() + first * 2;
+        stock.addChunk(input, end - first, t);
+        probe.addChunk(input, end - first, t);
+        whole.addChunk(input, end - first);
+    };
+    const std::size_t early = 4 * rate + rate / 2;
+    feed(0, early);
+    LP_CHECK_NEAR(probe.gainDbAt(4.9), 0.0, 1e-6); // event not observed yet
+    for (std::size_t start = early; start < frames;) {
+        const auto end = std::min(frames, start + 12345);
+        feed(start, end);
+        start = end;
+    }
+    const auto actualWhole = whole.finalise(-1.0, false);
+    const auto controlWhole = whole.finalise(-12.0, false);
+    LP_CHECK(actualWhole.map.events.size() >= 2);
+    LP_CHECK_NEAR(probe.analysedUntilSeconds(), 14.0, 0.02);
+    for (double t : {1.0, 8.0, 13.0}) {
+        LP_CHECK_NEAR(actualWhole.gainCurve.gainDbAt(t), 0.0, 1e-6);
+        LP_CHECK_NEAR(controlWhole.gainCurve.gainDbAt(t), 0.0, 1e-6);
+        LP_CHECK_NEAR(stock.gainDbAt(t), 0.0, 1e-6);
+        LP_CHECK_NEAR(probe.gainDbAt(t), 0.0, 1e-6);
+    }
+    for (double t : {5.20, 10.28}) {
+        const double currentWhole = actualWhole.gainCurve.gainDbAt(t);
+        const double currentRt = stock.gainDbAt(t);
+        const double candidateWhole = controlWhole.gainCurve.gainDbAt(t);
+        const double candidateRt = probe.gainDbAt(t);
+        std::printf("duck-only at %.2fs: UI ceiling-off parameters whole %.2f / ahead %.2f dB;"
+                    " independent control whole %.2f / ahead %.2f dB\n",
+                    t, currentWhole, currentRt, candidateWhole, candidateRt);
+        LP_CHECK_NEAR(currentWhole, 0.0, 1e-6);
+        LP_CHECK_NEAR(currentRt, 0.0, 1e-6);
+        LP_CHECK_NEAR(candidateWhole, -7.0, 0.25);
+        LP_CHECK_NEAR(candidateRt, -7.0, 0.25);
+    }
+    for (int i = 0; i < 1400; ++i) {
+        const double t = static_cast<double>(i) / 100.0;
+        LP_CHECK(controlWhole.gainCurve.gainDbAt(t) <= 1e-6);
+        LP_CHECK(probe.gainDbAt(t) <= 1e-6);
+    }
+}
