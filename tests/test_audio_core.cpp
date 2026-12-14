@@ -16,6 +16,7 @@
 #include "lightplay/audio/loudness.hpp"
 #include "lightplay/waveform/peaks.hpp"
 #include "test_harness.hpp"
+#include "../tools/experiments/duck-policy.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -1331,6 +1332,62 @@ LP_TEST(duck_only_policy_characterization_without_output_limiter) {
         LP_CHECK_NEAR(candidateWhole, -7.0, 0.25);
         LP_CHECK_NEAR(candidateRt, -7.0, 0.25);
     }
+    using lightplay::experiments::DuckStrength;
+    using lightplay::experiments::duckTargetDb;
+    LP_CHECK(!duckTargetDb(DuckStrength::off));
+    LP_CHECK(!duckTargetDb(static_cast<DuckStrength>(999)));
+    int order = 0;
+    for (DuckStrength strength : {DuckStrength::gentle, DuckStrength::standard, DuckStrength::strong}) {
+        const auto target = duckTargetDb(strength);
+        LP_CHECK(target.has_value());
+        if (!target.has_value())
+            return;
+        const double expected = order == 0 ? -4.0 : order == 1 ? -7.0 : -13.0;
+        ++order;
+        RealtimeConfig settings;
+        settings.ceilingDb = *target;
+        RealtimePlanner candidate(settings);
+        candidate.addChunk(pcm.data(), frames, 0.0);
+        const auto fileGain = whole.finalise(*target, false);
+        for (double t : {5.20, 10.28}) {
+            LP_CHECK_NEAR(fileGain.gainCurve.gainDbAt(t), expected, 0.25);
+            LP_CHECK_NEAR(candidate.gainDbAt(t), expected, 0.25);
+        }
+        for (int i = 0; i < 1400; ++i) {
+            const double t = static_cast<double>(i) / 100.0;
+            LP_CHECK(fileGain.gainCurve.gainDbAt(t) <= 1e-6);
+            LP_CHECK(candidate.gainDbAt(t) <= 1e-6);
+        }
+        for (double t : {1.0, 8.0, 13.0}) {
+            LP_CHECK_NEAR(fileGain.gainCurve.gainDbAt(t), 0.0, 1e-6);
+            LP_CHECK_NEAR(candidate.gainDbAt(t), 0.0, 1e-6);
+        }
+        std::printf("independent strength %d: file %.2f / ahead %.2f dB, quiet unchanged\n",
+                    order, fileGain.gainCurve.gainDbAt(5.20), candidate.gainDbAt(5.20));
+    }
+
+    // Model a fast local decoder at the same playhead. This is not a UI
+    // timing measurement: it tests retention of an already-analysed event.
+    RealtimePlanner shortLead(independent), longLead(independent);
+    shortLead.addChunk(pcm.data(), frames, 0.0);
+    longLead.addChunk(pcm.data(), frames, 0.0);
+    std::vector<float> quietTail(rate * 2, 0.015f);
+    const double playhead = 5.20;
+    for (std::size_t end = duration + 1; end <= 65; ++end) {
+        const auto t = static_cast<double>(end - 1);
+        longLead.addChunk(quietTail.data(), rate, t);
+        if (static_cast<double>(end) <= playhead + lightplay::experiments::kCandidateScanLeadSeconds)
+            shortLead.addChunk(quietTail.data(), rate, t);
+    }
+    const double retained = shortLead.gainDbAt(playhead);
+    const double expired = longLead.gainDbAt(playhead);
+    std::printf("decoder lead at same playhead: short %.2fs/%.2fdB; long %.2fs/%.2fdB\n",
+                shortLead.analysedUntilSeconds()-playhead, retained,
+                longLead.analysedUntilSeconds()-playhead, expired);
+    LP_CHECK_NEAR(retained, -7.0, 0.25);
+    LP_CHECK_NEAR(expired, 0.0, 1e-6);
+    LP_CHECK(shortLead.stateBytes() < 64 * 1024);
+
     for (int i = 0; i < 1400; ++i) {
         const double t = static_cast<double>(i) / 100.0;
         LP_CHECK(controlWhole.gainCurve.gainDbAt(t) <= 1e-6);
