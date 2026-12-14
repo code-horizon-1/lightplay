@@ -27,27 +27,32 @@ def examine(samples):
     first = max(map(abs, samples[onset:onset + RATE//50]))
     total = max(map(abs, samples))
     tail = max(map(abs, samples[4*RATE:5*RATE]))
-    return onset, first, total, tail
+    early = max(map(abs, samples[3840:9600]))  # before the declared pre-ramp starts
+    return onset, first, total, tail, early
 
 
 def main(exe):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         baseline = [examine(ch) for ch in capture(exe, "off", root / "off.wav")]
-        for onset, first, total, tail in baseline:
-            if not (18390 <= first <= 18435 and 18390 <= total <= 18435 and 1020 <= tail <= 1028):
+        for onset, first, total, tail, early in baseline:
+            if not (18390 <= first <= 18435 and 18390 <= total <= 18435 and 1020 <= tail <= 1028 and 1020 <= early <= 1028):
                 raise ValueError(f"Invalid unprotected baseline: {(onset, first, total, tail)}")
         errors = []
-        for mode in ("whole", "ahead", "whole-late"):
+        for mode in ("whole", "ahead", "whole-late", "window"):
             candidate = [examine(ch) for ch in capture(exe, mode, root / f"{mode}.wav")]
             for side, original, modified in zip("LR", baseline, candidate):
-                onset, first, total, tail = modified
+                onset, first, total, tail, early = modified
                 first_db, total_db = 20*log10(first/original[1]), 20*log10(total/original[2])
                 print(f"{mode} {side}: onset={onset/RATE:.5f}s, first window {first_db:.3f}dB,"
-                      f" worst whole-file {total_db:.3f}dB vs control, quiet tail={tail}", flush=True)
+                      f" worst whole-file {total_db:.3f}dB vs control, quiet early={early}, tail={tail}", flush=True)
                 if mode == "whole-late":
                     # Diagnostic only: the effect of first issuing the command after load.
                     continue
+                if mode == "window" and abs(early-original[4]) > 3:
+                    errors.append(f"{mode} {side}: early quiet not preserved")
+                if mode in ("whole", "ahead") and not 445 <= early <= 470:
+                    errors.append(f"{mode} {side}: invalid constant-gain reference")
                 if (abs(onset-original[0]) > RATE//50 or not -7.35 <= first_db <= -6.65 or
                     not -7.35 <= total_db <= -6.65 or abs(tail-original[3]) > 3):
                     errors.append(f"{mode} {side}")
