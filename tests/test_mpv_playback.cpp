@@ -599,6 +599,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
     }
     const bool ahead = mode == QStringLiteral("ahead");
     const bool baseline = mode == QStringLiteral("off");
+    const bool late = mode == QStringLiteral("whole-late");
     const double target = *duckTargetDb(DuckStrength::standard);
     double gain = 0.0;
     if (!ahead && !baseline) {
@@ -629,7 +630,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
                 app.exit(11);
                 return;
             }
-            if (!baseline && !player.setRidingGainDb(gain)) {
+            if (late && !player.setRidingGainDb(gain)) {
                 // A paused graph may not yet handle commands. Rebuild with the
                 // stored initial riding gain; output capture decides pass/fail.
                 player.applyAudioSettings(audio);
@@ -640,31 +641,13 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
             started = true;
             player.play();
         };
-        QObject::connect(&player, &lightplay::player::MpvPlayer::fileLoaded, &app, [&] {
-            if (!ahead) {
-                arm();
-                return;
-            }
-            if (scanCoverage(true, 0.0, 6.0, 0.0, 0.0) != ScanCoverage::hold ||
-                !player.isPaused()) {
-                app.exit(12);
-                return;
-            }
-            // Simulate late local analysis while keeping real playback paused.
-            QTimer::singleShot(160, &player, [&] {
-                RealtimeConfig config;
-                config.ceilingDb = target;
-                RealtimePlanner planner(config);
-                planner.addChunk(samples.data(), rate * 2, 0.0);
-                if (scanCoverage(true, 0.0, 6.0, 0.0, planner.analysedUntilSeconds())
-                        != ScanCoverage::ready) {
-                    app.exit(12);
-                    return;
-                }
-                gain = planner.gainDbAt(0.70);
-                arm();
-            });
-        });
+        auto openPrepared = [&] {
+            if (!baseline && !late)
+                player.setProperty("lightplay-smoke-initial-duck-db", QVariant(gain));
+            if (!player.openFile(source))
+                app.exit(3);
+        };
+        QObject::connect(&player, &lightplay::player::MpvPlayer::fileLoaded, &app, arm);
         QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged, &app,
                          [&](double position) {
             if (!restored && started && position >= 2.25) {
@@ -683,8 +666,28 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
         });
         QTimer::singleShot(0, &player, [&] {
             player.pause();
-            if (!player.openFile(source))
-                app.exit(3);
+            if (!ahead) {
+                openPrepared();
+                return;
+            }
+            if (scanCoverage(true, 0.0, 6.0, 0.0, 0.0) != ScanCoverage::hold ||
+                !player.isPaused()) {
+                app.exit(12);
+                return;
+            }
+            QTimer::singleShot(160, &player, [&] {
+                RealtimeConfig config;
+                config.ceilingDb = target;
+                RealtimePlanner planner(config);
+                planner.addChunk(samples.data(), rate * 2, 0.0);
+                if (scanCoverage(true, 0.0, 6.0, 0.0, planner.analysedUntilSeconds())
+                        != ScanCoverage::ready) {
+                    app.exit(12);
+                    return;
+                }
+                gain = planner.gainDbAt(0.70);
+                openPrepared();
+            });
         });
         QTimer::singleShot(22000, &player, [&] { app.exit(4); });
         const auto result = app.exec();
@@ -702,7 +705,7 @@ int main(int argc, char* argv[]) {
     if (args.size() == 4 && args.at(1) == QStringLiteral("--capture-duck-startup")) {
         const auto mode = args.at(2);
         if ((mode != QStringLiteral("off") && mode != QStringLiteral("whole") &&
-             mode != QStringLiteral("ahead")) || args.at(3).isEmpty() ||
+             mode != QStringLiteral("ahead") && mode != QStringLiteral("whole-late")) || args.at(3).isEmpty() ||
             !qgetenv("LIGHTPLAY_TEST_POST_CEILING").isEmpty())
             return 1;
         return captureDuckStartup(app, mode, args.at(3));
