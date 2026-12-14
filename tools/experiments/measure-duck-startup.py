@@ -2,6 +2,7 @@
 from importlib import import_module
 from math import log10
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -13,9 +14,19 @@ RATE = 48000
 
 def capture(exe, mode, path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("LIGHTPLAY_TEST_")}
-    subprocess.run([exe, "--capture-duck-startup", mode, str(path)],
-                   check=True, timeout=27, env=env)
-    return track.read_capture(path, 8 if mode.startswith("back-") else 6)
+    backward = mode.startswith("back-")
+    command = [exe, "--capture-duck-startup", mode, str(path)]
+    if not backward:
+        subprocess.run(command, check=True, timeout=27, env=env)
+        return track.read_capture(path, 6)
+    result = subprocess.run(command, timeout=27, env=env, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    found = re.findall(r"Backward seek issued at (\d+\.\d+)s", result.stdout)
+    if len(found) != 1 or not 2.40 <= float(found[0]) < 3.0:
+        raise ValueError(f"{mode}: expected exactly one verified rewind")
+    return track.read_capture(path, 8), float(found[0])
 
 
 def examine(samples):
@@ -77,10 +88,14 @@ def main(exe):
                 if mode == "seek-pts" and (not -7.35 <= first <= -6.65 or
                                             not -7.35 <= total <= -6.65 or abs(b[3]-a[3]) > 3):
                     errors.append(f"{mode} {side}: seek changed the window")
-        def backward_probe(x):
+        def backward_probe(x, issued, label):
             duration = len(x)/RATE
-            if not 7.65 <= duration <= 8.60:
-                raise ValueError(f"Invalid backward capture duration: {duration:.4f}s")
+            # Position callbacks are coarse and PCM can already be buffered.
+            # Validate length against the actual issued position, not 2.40 s.
+            nominal = issued + (6.0 - 0.40)
+            print(f"{label}: captured {duration:.5f}s, rewind issued at {issued:.3f}s", flush=True)
+            if not nominal - 0.35 <= duration <= nominal + 0.55:
+                raise ValueError(f"{label}: invalid backward capture duration: {duration:.4f}s")
             spans, previous = [], -RATE
             for i, v in enumerate(x):
                 if abs(v) > 2250:
@@ -88,7 +103,7 @@ def main(exe):
                         spans.append([i, i])
                     spans[-1][1] = i
                     previous = i
-            if len(spans) != 2 or not 0.46 <= spans[0][0]/RATE <= 0.54 or not 2.20 <= spans[1][0]/RATE <= 3.15:
+            if len(spans) != 2 or not 0.46 <= spans[0][0]/RATE <= 0.54 or not issued - 0.25 <= spans[1][0]/RATE <= issued + 0.65:
                 raise ValueError(f"Missing or shifted backward-seek stimulus: {spans}")
             for lo, hi in spans:
                 if not 0.76 <= (hi-lo)/RATE <= 0.88:
@@ -96,12 +111,12 @@ def main(exe):
             return [(lo, max(map(abs,x[lo:lo+RATE//50])), max(map(abs,x[lo:hi+1])))
                     for lo,hi in spans], max(map(abs,x[-RATE:-RATE//2]))
 
-        back_reference = capture(exe, "back-off", root / "back-off.wav")
-        for mode in ("back-count", "back-pts"):
-            back_candidate = capture(exe, mode, root / f"{mode}.wav")
+        back_reference, ref_issued = capture(exe, "back-off", root / "back-off.wav")
+        for mode in ("back-pts", "back-count"):
+            back_candidate, candidate_issued = capture(exe, mode, root / f"{mode}.wav")
             for side, ref, candidate in zip("LR", back_reference, back_candidate):
-                ref_events, quiet_ref = backward_probe(ref)
-                events, quiet = backward_probe(candidate)
+                ref_events, quiet_ref = backward_probe(ref, ref_issued, "back-off " + side)
+                events, quiet = backward_probe(candidate, candidate_issued, mode + " " + side)
                 if not 1020 <= quiet_ref <= 1028 or abs(quiet-quiet_ref) > 3:
                     errors.append(f"{mode} {side}: unexpected quiet tail {quiet}/{quiet_ref}")
                 for event, (a,b) in enumerate(zip(ref_events, events), start=1):
