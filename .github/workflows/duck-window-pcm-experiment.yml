@@ -1,7 +1,7 @@
-name: Experimental sample-timed duck window PCM
+name: Experimental detected duck event PCM
 on:
   push:
-    branches: [dot/experiment-duck-window-pcm]
+    branches: [dot/experiment-duck-detected-pcm]
   workflow_dispatch:
 permissions:
   contents: read
@@ -52,6 +52,6 @@ jobs:
           cmake --build build --config Release -j
       - name: Run existing digital PCM and core tests
         run: ctest --test-dir build -C Release --verbose
-      - name: Measure independent ducking at first PCM onset
+      - name: Measure analyser-triggered ducking at shifted PCM onsets
         shell: pwsh
-        run: python tools/experiments/measure-duck-startup.py build/playback-smoke/Release/lightplay_playback_smoke.exe
+        run: python tools/experiments/measure-duck-startup.py build/playback-smoke/Release/lightplay_playback_smoke.exe --detected-only
