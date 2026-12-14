@@ -248,6 +248,7 @@ int captureTransitions(QCoreApplication& app, const QString& mode, const QString
 
     const bool mute = mode == QStringLiteral("mute");
     int phase = 0;
+    double lastSeconds = -1.0;
     {
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-pcm-path", QVariant(capture));
@@ -266,6 +267,10 @@ int captureTransitions(QCoreApplication& app, const QString& mode, const QString
         player.setVolumePercent(130.0);
         QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
                          &app, [&](double seconds) {
+            const double previous = lastSeconds;
+            lastSeconds = seconds;
+            if (!mute && phase < 4)
+                std::fprintf(stderr, "Seek phase %d: position %.3f s\n", phase, seconds);
             if (mute) {
                 if (phase == 0 && seconds >= 3.25 && seconds < 3.6) {
                     phase = 1;
@@ -279,15 +284,17 @@ int captureTransitions(QCoreApplication& app, const QString& mode, const QString
                         app.exit(12);
                 }
             } else {
-                if (phase == 0 && seconds >= 0.8 && seconds < 1.5) {
+                if (phase == 0 && seconds >= 0.65 && seconds < 2.6) {
                     phase = 1;
-                    player.seekSeconds(3.2);
-                } else if (phase == 1 && seconds >= 3.2 && seconds < 4.0) {
+                    player.seekSeconds(3.25);
+                } else if (phase == 1 && seconds >= 3.10 && seconds < 4.30 &&
+                           seconds - previous >= 0.65) {
                     phase = 2;
-                } else if (phase == 2 && seconds >= 4.0 && seconds < 4.55) {
+                } else if (phase == 2 && seconds >= 3.95 && seconds < 4.80) {
                     phase = 3;
-                    player.seekSeconds(0.55);
-                } else if (phase == 3 && seconds >= 0.45 && seconds < 0.95) {
+                    player.seekSeconds(0.65);
+                } else if (phase == 3 && seconds >= 0.45 && seconds < 1.60 &&
+                           previous - seconds >= 2.0) {
                     phase = 4;
                 }
             }
