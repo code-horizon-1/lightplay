@@ -170,12 +170,12 @@ def main(executable):
         guarded = root / "guarded-tracks.mka"
         make_fixture(source)
         make_fixture(reverse, reverse=True)
-        make_fixture(guarded, seconds=22)
+        make_fixture(guarded, seconds=30)
         ramp_passed = False
         for name, media, tags, option, seconds in (
                 ("switch", source, [1, 2, 1], "switch", 12),
-                ("guarded hard mute", guarded, [1, 2, 1], "guarded", 22),
-                ("guarded ramp", guarded, [1, 2, 1], "guarded", 22),
+                ("guarded hard mute", guarded, [1, 2, 1], "guarded", 30),
+                ("guarded ramp", guarded, [1, 2, 1], "guarded", 30),
                 ("fixed first", source, [1], "baseline", 12),
                 ("fixed second", reverse, [2], "baseline", 12)):
             output = root / f"{name}.wav"
@@ -185,7 +185,7 @@ def main(executable):
                 if name == "guarded ramp":
                     run_env["LIGHTPLAY_TEST_PCM_MUTE_RAMP"] = "1"
                 subprocess.run([executable, f"--capture-ceiling-track-{option}",
-                                str(media), str(output)], env=run_env, timeout=42, check=True)
+                                str(media), str(output)], env=run_env, timeout=55, check=True)
                 channels = read_capture(output, seconds)
                 labels = identify(channels[0], tags)
                 if option == "guarded":

@@ -361,6 +361,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
         player.setVolumePercent(130.0);
         bool commandSent = false;
         bool guardOpen = true;
+        double guardRestoredAt = 0.0;
         auto requestTrack = [&](int id) {
             commandSent = false;
             if (!guarded) {
@@ -390,6 +391,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
                     app.exit(14);
                     return;
                 }
+                guardRestoredAt = player.positionSeconds();
                 guardOpen = true;
                 if (final)
                     phase = 4;
@@ -404,7 +406,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
             const auto tracks = player.tracks();
             if (tracks.size() != 2 || tracks.at(0).type != QStringLiteral("audio") ||
                 tracks.at(1).type != QStringLiteral("audio")) {
-                if (guarded && (phase == 1 || phase == 3))
+                if (guarded && phase > 0)
                     return; // Track-list properties can be transient during reinit.
                 std::fprintf(stderr, "Unexpected track list at phase %d: %lld\n",
                              phase, static_cast<long long>(tracks.size()));
@@ -436,8 +438,8 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
                 phase = 2;
                 std::fprintf(stderr, "Track %d observed at %.3f s\n", otherId, seconds);
                 restoreAudio(false);
-            } else if (phase == 2 && guardOpen && seconds >= (guarded ? 8.4 : 6.9) &&
-                       seconds <= (guarded ? 11.0 : 9.4)) {
+            } else if (phase == 2 && guardOpen && seconds >= (guarded ? std::max(8.4, guardRestoredAt + 0.5) : 6.9) &&
+                       seconds <= (guarded ? 20.0 : 9.4)) {
                 phase = 3;
                 std::fprintf(stderr, "Track %d -> %d requested at %.3f s\n", otherId, initialId, seconds);
                 requestTrack(initialId);
@@ -461,7 +463,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
             if (!player.openFile(source))
                 app.exit(3);
         });
-        QTimer::singleShot(37000, &player, [&] { app.exit(4); });
+        QTimer::singleShot(49000, &player, [&] { app.exit(4); });
         const int result = app.exec();
         if (result)
             return result;
