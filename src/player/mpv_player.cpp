@@ -283,6 +283,18 @@ bool MpvPlayer::openFile(const QString& pathOrUrl) {
             applyAudioSettings(audioSettings_);
         }
     }
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    // Experiment only: install the initial envelope before loadfile can
+    // decode any PCM. Normal opens still clear the previous file's gain.
+    const auto initialDuck = property("lightplay-smoke-initial-duck-db");
+    if (initialDuck.isValid()) {
+        const double gain = initialDuck.toDouble();
+        if (std::isfinite(gain) && gain >= -30.0 && gain <= 0.0) {
+            ridingGainDb_ = gain;
+            applyAudioSettings(audioSettings_);
+        }
+    }
+#endif
     const bool ok = command(args);
     if (!ok) {
         emit errorOccurred(tr("Could not open: %1").arg(pathOrUrl));
