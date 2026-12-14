@@ -15,7 +15,7 @@ def capture(exe, mode, path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("LIGHTPLAY_TEST_")}
     subprocess.run([exe, "--capture-duck-startup", mode, str(path)],
                    check=True, timeout=27, env=env)
-    return track.read_capture(path, 6)
+    return track.read_capture(path, 8 if mode.startswith("back-") else 6)
 
 
 def examine(samples):
@@ -77,6 +77,40 @@ def main(exe):
                 if mode == "seek-pts" and (not -7.35 <= first <= -6.65 or
                                             not -7.35 <= total <= -6.65 or abs(b[3]-a[3]) > 3):
                     errors.append(f"{mode} {side}: seek changed the window")
+        def backward_probe(x):
+            duration = len(x)/RATE
+            if not 7.65 <= duration <= 8.60:
+                raise ValueError(f"Invalid backward capture duration: {duration:.4f}s")
+            spans, previous = [], -RATE
+            for i, v in enumerate(x):
+                if abs(v) > 2250:
+                    if i - previous > RATE*0.15:
+                        spans.append([i, i])
+                    spans[-1][1] = i
+                    previous = i
+            if len(spans) != 2 or not 0.46 <= spans[0][0]/RATE <= 0.54 or not 2.20 <= spans[1][0]/RATE <= 3.15:
+                raise ValueError(f"Missing or shifted backward-seek stimulus: {spans}")
+            for lo, hi in spans:
+                if not 0.76 <= (hi-lo)/RATE <= 0.88:
+                    raise ValueError(f"Unexpected duration of loud region: {(hi-lo)/RATE:.4f}s")
+            return [(lo, max(map(abs,x[lo:lo+RATE//50])), max(map(abs,x[lo:hi+1])))
+                    for lo,hi in spans], max(map(abs,x[-RATE:-RATE//2]))
+
+        back_reference = capture(exe, "back-off", root / "back-off.wav")
+        for mode in ("back-count", "back-pts"):
+            back_candidate = capture(exe, mode, root / f"{mode}.wav")
+            for side, ref, candidate in zip("LR", back_reference, back_candidate):
+                ref_events, quiet_ref = backward_probe(ref)
+                events, quiet = backward_probe(candidate)
+                if not 1020 <= quiet_ref <= 1028 or abs(quiet-quiet_ref) > 3:
+                    errors.append(f"{mode} {side}: unexpected quiet tail {quiet}/{quiet_ref}")
+                for event, (a,b) in enumerate(zip(ref_events, events), start=1):
+                    first, total = 20*log10(b[1]/a[1]), 20*log10(b[2]/a[2])
+                    print(f"{mode} {side} pass {event}: onset {b[0]/RATE:.5f}s, first {first:.3f}dB, total {total:.3f}dB, tail {quiet}",flush=True)
+                    if not 18390 <= a[2] <= 18435 or abs(a[0]-b[0]) > RATE*0.12:
+                        errors.append(f"{mode} {side} pass {event}: unmatched reference")
+                    if mode == "back-pts" and (not -7.35 <= first <= -6.65 or not -7.35 <= total <= -6.65):
+                        errors.append(f"{mode} {side} pass {event}: window misaligned")
         if errors:
             raise ValueError(f"Ducking or recovery failed: {errors}")
 
