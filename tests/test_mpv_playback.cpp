@@ -272,16 +272,27 @@ int captureTransitions(QCoreApplication& app, const QString& mode, const QString
             if (!mute && phase < 4)
                 std::fprintf(stderr, "Seek phase %d: position %.3f s\n", phase, seconds);
             if (mute) {
-                if (phase == 0 && seconds >= 3.25 && seconds < 3.6) {
+                if (phase == 0 && seconds >= 3.25 && seconds < 3.9) {
                     phase = 1;
                     player.setMuted(true);
-                    if (!player.isMuted())
+                    if (!player.isMuted()) {
                         app.exit(11);
-                } else if (phase == 1 && seconds >= 4.12 && seconds < 4.55) {
-                    phase = 2;
-                    player.setMuted(false);
-                    if (player.isMuted())
-                        app.exit(12);
+                        return;
+                    }
+                    std::fprintf(stderr, "Muted at position %.3f s\n", seconds);
+                    // The file output clock may skip a narrow time-pos window.
+                    // Schedule the second command independently; the PCM test
+                    // still requires a silent gap surrounded by loud audio.
+                    QTimer::singleShot(740, &player, [&] {
+                        player.setMuted(false);
+                        if (player.isMuted()) {
+                            app.exit(12);
+                            return;
+                        }
+                        phase = 2;
+                        std::fprintf(stderr, "Unmuted at position %.3f s\n",
+                                     player.positionSeconds());
+                    });
                 }
             } else {
                 if (phase == 0 && seconds >= 0.65 && seconds < 2.6) {
