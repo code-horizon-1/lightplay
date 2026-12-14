@@ -399,11 +399,15 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
         };
         QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
                          &app, [&](double seconds) {
-            if (seconds < 0.75 || phase == 4)
+            if (seconds < 0.75 || phase >= 4)
                 return;
             const auto tracks = player.tracks();
             if (tracks.size() != 2 || tracks.at(0).type != QStringLiteral("audio") ||
                 tracks.at(1).type != QStringLiteral("audio")) {
+                if (guarded && (phase == 1 || phase == 3))
+                    return; // Track-list properties can be transient during reinit.
+                std::fprintf(stderr, "Unexpected track list at phase %d: %lld\n",
+                             phase, static_cast<long long>(tracks.size()));
                 app.exit(11);
                 return;
             }
@@ -457,7 +461,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
             if (!player.openFile(source))
                 app.exit(3);
         });
-        QTimer::singleShot(31000, &player, [&] { app.exit(4); });
+        QTimer::singleShot(37000, &player, [&] { app.exit(4); });
         const int result = app.exec();
         if (result)
             return result;

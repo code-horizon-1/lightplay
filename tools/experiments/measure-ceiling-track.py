@@ -170,16 +170,16 @@ def main(executable):
         guarded = root / "guarded-tracks.mka"
         make_fixture(source)
         make_fixture(reverse, reverse=True)
-        make_fixture(guarded, seconds=16)
+        make_fixture(guarded, seconds=22)
         for name, media, tags, option, seconds in (
                 ("switch", source, [1, 2, 1], "switch", 12),
-                ("guarded", guarded, [1, 2, 1], "guarded", 16),
+                ("guarded", guarded, [1, 2, 1], "guarded", 22),
                 ("fixed first", source, [1], "baseline", 12),
                 ("fixed second", reverse, [2], "baseline", 12)):
             output = root / f"{name}.wav"
             try:
                 subprocess.run([executable, f"--capture-ceiling-track-{option}",
-                                str(media), str(output)], env=env, timeout=35, check=True)
+                                str(media), str(output)], env=env, timeout=42, check=True)
                 channels = read_capture(output, seconds)
                 labels = identify(channels[0], tags)
                 if option == "guarded":
