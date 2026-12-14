@@ -403,8 +403,7 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
                              player.positionSeconds());
             });
         };
-        QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
-                         &app, [&](double seconds) {
+        auto inspectTrack = [&](double seconds) {
             if (seconds < 0.75 || phase >= 4)
                 return;
             const auto tracks = player.tracks();
@@ -452,7 +451,21 @@ int captureTrackSwitch(QCoreApplication& app, const QString& source, const QStri
                 std::fprintf(stderr, "Track %d observed at %.3f s\n", initialId, seconds);
                 restoreAudio(true);
             }
-        });
+        };
+        QObject::connect(&player, &lightplay::player::MpvPlayer::positionChanged,
+                         &app, inspectTrack);
+        // Hypothesis: coarse position notifications delay unmute after track
+        // selection. Observe only the in-flight selection at a faster cadence.
+        QTimer selectionPoll;
+        selectionPoll.setTimerType(Qt::PreciseTimer);
+        selectionPoll.setInterval(25);
+        if (shortGuard) {
+            QObject::connect(&selectionPoll, &QTimer::timeout, &player, [&] {
+                if (commandSent && (phase == 1 || phase == 3))
+                    inspectTrack(player.positionSeconds());
+            });
+            selectionPoll.start();
+        }
         QObject::connect(&player, &lightplay::player::MpvPlayer::playbackFinished,
                          &app, [&] {
             std::fprintf(stderr, "Track switch phase: %d\n", phase);
