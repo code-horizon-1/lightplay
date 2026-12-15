@@ -294,7 +294,8 @@ bool MpvPlayer::openFile(const QString& pathOrUrl) {
         return false;
     }
 #ifdef LIGHTPLAY_HEADLESS_SMOKE
-    if (property("lightplay-smoke-require-duck-table").toBool() &&
+    if ((property("lightplay-smoke-require-duck-table").toBool() ||
+         property("lightplay-smoke-duck-table").toBool()) &&
         !property("lightplay-smoke-duck-table-ready").toBool()) {
         emit errorOccurred(QStringLiteral("Native duck table unavailable: graph not ready."));
         return false;
