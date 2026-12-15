@@ -1,0 +1,31 @@
+name: Experimental native duck timestamp table
+on:
+  push:
+    branches: [dot/experiment-duck-native-table]
+permissions:
+  contents: read
+jobs:
+  linux-filter:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build minimal FFmpeg with checked source and patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet test-ffmpeg
+          git -C test-ffmpeg fetch --quiet --depth=1 https://github.com/FFmpeg/FFmpeg.git 3166f4523bb7c31e18fdcc498d41fc5c284a21ab
+          git -C test-ffmpeg checkout --quiet --detach FETCH_HEAD
+          test "$(git -C test-ffmpeg rev-parse HEAD)" = 3166f4523bb7c31e18fdcc498d41fc5c284a21ab
+          git -C test-ffmpeg apply --check "$PWD/vendor/ffmpeg/aeval-native-duck-table-experiment.patch"
+          git -C test-ffmpeg apply "$PWD/vendor/ffmpeg/aeval-native-duck-table-experiment.patch"
+          cd test-ffmpeg
+          ./configure --disable-everything --disable-doc --disable-x86asm --disable-network \
+            --enable-ffmpeg --enable-protocol=file,pipe --enable-demuxer=wav --enable-muxer=s16le \
+            --enable-decoder=pcm_s16le --enable-encoder=pcm_s16le --enable-filter=aeval,aresample
+          make -j2 ffmpeg
+      - name: Verify stereo overlap, unity spans and plan bounds in real filter output
+        run: python3 tools/experiments/check-native-duck-table.py ./test-ffmpeg/ffmpeg
