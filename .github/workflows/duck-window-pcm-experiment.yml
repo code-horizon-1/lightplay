@@ -58,3 +58,6 @@ jobs:
       - name: Benchmark timestamped duck filter with matched PCM control
         shell: pwsh
         run: python tools/experiments/benchmark-duck-window-windows.py build/playback-smoke/Release/lightplay_playback_smoke.exe
+      - name: Benchmark sustained attenuation with matched PCM control
+        shell: pwsh
+        run: python tools/experiments/benchmark-duck-window-windows.py build/playback-smoke/Release/lightplay_playback_smoke.exe --dense
