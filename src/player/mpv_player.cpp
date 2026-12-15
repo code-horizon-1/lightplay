@@ -7,6 +7,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QLibrary>
@@ -110,6 +111,23 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
                               .filePath(QStringLiteral("libmpv.so")));
     if (!QFileInfo::exists(library_->fileName())) {
         library_->setFileName(QStringLiteral("mpv"));  // dev fallback
+    }
+#endif
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    // Test-only capability manifest: this exact artifact passed PCM tests.
+    // Refuse the protected scenario with any other library, before loading it.
+    if (property("lightplay-smoke-require-duck-table").toBool()) {
+        QFile candidate(library_->fileName());
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        const bool verified = candidate.open(QIODevice::ReadOnly) && hash.addData(&candidate) &&
+            hash.result().toHex() ==
+                "d44f0aef0965a434927dec944a309e3882ba9c791d78d4b60f023ea2840c06f4";
+        if (!verified) {
+            if (errorOut)
+                *errorOut = QStringLiteral("Native duck table unavailable: unverified test library.");
+            return false;
+        }
+        setProperty("lightplay-smoke-duck-table-verified", true);
     }
 #endif
     if (!library_->load()) {
@@ -275,6 +293,13 @@ bool MpvPlayer::openFile(const QString& pathOrUrl) {
         emit errorOccurred(tr("Player is not initialised."));
         return false;
     }
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    if (property("lightplay-smoke-require-duck-table").toBool() &&
+        !property("lightplay-smoke-duck-table-ready").toBool()) {
+        emit errorOccurred(QStringLiteral("Native duck table unavailable: graph not ready."));
+        return false;
+    }
+#endif
     const QByteArray utf8 = pathOrUrl.toUtf8();
     const char* args[] = {"loadfile", utf8.constData(), nullptr};
     // A gain envelope belongs to the previous file, not the new one.
@@ -385,6 +410,8 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     // Only for measuring one analyser-detected event before attempting any
     // production scheduler. All expression inputs are bounded numbers.
     const bool tableMode = property("lightplay-smoke-duck-table").toBool();
+    bool tableGraphIncluded = false;
+    setProperty("lightplay-smoke-duck-table-ready", false);
     const auto detected = property("lightplay-smoke-detected-duck-event").toList();
     if (!tableMode && detected.size() == 3) {
         const double start = detected[0].toDouble();
@@ -444,7 +471,7 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
         if (nativeFilters.size() == multi.size())
             filters.append(nativeFilters);
     }
-    if (tableMode) {
+    if (tableMode && property("lightplay-smoke-duck-table-verified").toBool()) {
         QVariantList plan = multi;
         if (plan.isEmpty() && detected.size() == 3)
             plan.append(QVariant(detected));
@@ -461,9 +488,11 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
                     .arg(qRound64(end*1e6)).arg(qRound64((end+.350)*1e6))
                     .arg(qRound64((1.0-std::pow(10.0,db/20.0))*1e9));
             }
-            if (rows.size() == plan.size())
+            if (rows.size() == plan.size()) {
                 filters << QStringLiteral("aeval=exprs=val(ch):c=same:lp_native=1:lp_table=%1")
                     .arg(rows.join(QLatin1Char('~')));
+                tableGraphIncluded = true;
+            }
         }
     }
 #endif
@@ -550,7 +579,13 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     }
     // The label belongs to mpv's wrapper, not FFmpeg's graph grammar.
     const QString chain = QStringLiteral("@ride:lavfi=[%1]").arg(filters.join(QLatin1Char(',')));
+#if defined(LIGHTPLAY_HEADLESS_SMOKE)
+    const bool graphAccepted = setPropertyString("af", chain);
+    if (tableMode)
+        setProperty("lightplay-smoke-duck-table-ready", graphAccepted && tableGraphIncluded);
+#else
     setPropertyString("af", chain);
+#endif
     if (!settings.ceilingEnabled) {
         setPropertyDouble("volume", volumePercent_);
     }
