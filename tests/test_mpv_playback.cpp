@@ -198,7 +198,8 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
         lightplay::player::MpvPlayer::AudioSettings audio;
         audio.ceilingEnabled = duckBenchmark == 0;
         audio.ceilingDb = db;
-        if (duckBenchmark == 2) {
+        if (duckBenchmark >= 2) {
+            player.setProperty("lightplay-smoke-duck-short-circuit", QVariant(duckBenchmark == 3));
             player.setProperty("lightplay-smoke-detected-duck-event",
                                QVariant(QVariantList{QVariant(10.0), QVariant(11.0), QVariant(-7.0)}));
         }
@@ -670,6 +671,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
         };
         auto openPrepared = [&] {
             if (generated && !baseline) {
+                player.setProperty("lightplay-smoke-duck-short-circuit", QVariant(true));
                 player.setProperty("lightplay-smoke-detected-duck-event", QVariant(detected));
                 player.applyAudioSettings(audio);
             } else if (window) {
@@ -797,11 +799,11 @@ int main(int argc, char* argv[]) {
         const auto rate = args.at(4).toUInt(&valid);
         const auto mode = args.at(5);
         if (!valid || (rate != 48000U && rate != 96000U) || args.at(2).isEmpty() ||
-            args.at(3).isEmpty() || (mode != QStringLiteral("off") && mode != QStringLiteral("window")))
+            args.at(3).isEmpty() || (mode != QStringLiteral("off") && mode != QStringLiteral("window") && mode != QStringLiteral("gated")))
             return 1;
         return measureOutput(app, -30.0, 100.0, false, args.at(3), rate,
                              QStringLiteral("benchmark"), args.at(2), 0U,
-                             mode == QStringLiteral("off") ? 1 : 2);
+                             mode == QStringLiteral("off") ? 1 : mode == QStringLiteral("window") ? 2 : 3);
     }
     if (args.size() == 5 && args.at(1) == QStringLiteral("--benchmark-ceiling")) {
         bool validRate = false;
