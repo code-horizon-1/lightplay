@@ -147,7 +147,9 @@ def play(lib, target, source, live, ceiling):
 
     def publish(seq, seal, rows, ok):
         nonlocal accepted, rejected
-        code = command('af-command', '@duck', 'lp_table_replace',
+        # The option parser strips @ when storing a label. af-command
+        # compares the command argument to that stored label verbatim.
+        code = command('af-command', 'duck', 'lp_table_replace',
                        f'{seq}/{seal}|{wire(rows)}', 'aeval@lp')
         if (code >= 0) != ok:
             raise AssertionError(f'Publication #{seq} returned {code}, expected acceptance={ok}')
