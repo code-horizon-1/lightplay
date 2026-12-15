@@ -43,24 +43,34 @@ def main(exe):
         for rate in (48000, 96000):
             source, output = root/"in.wav", root/"out.wav"
             fixture.make_input(source, rate)
-            cpu, mem = [], []
-            for pair in range(6):
-                order = ("off","window") if pair % 2 == 0 else ("window","off")
+            cpu, mem, saved, gated_cpu = [], [], [], []
+            modes_list = ("off", "window", "gated")
+            for pair in range(7):
+                shift = pair % 3
+                order = modes_list[shift:] + modes_list[:shift]
+                if pair >= 4:
+                    order = order[::-1]
                 modes = {mode: one(exe,source,output,rate,mode) for mode in order}
-                a,b = modes["off"],modes["window"]
+                a,b,g = modes["off"],modes["window"],modes["gated"]
                 for c in range(2):
                     if not all(24400 <= x[c] <= 24700 for x in a[2]):
                         raise ValueError(f"Invalid benchmark reference: {a[2]}")
-                    change = 20*log10(b[2][1][c]/a[2][1][c])
-                    if (not -7.03 <= change <= -6.97 or
-                        any(abs(a[2][i][c]-b[2][i][c]) > 3 for i in (0,2))):
-                        raise ValueError(f"Benchmark silently missed or altered out-of-window samples: {a[2]} vs {b[2]}")
+                    for variant in (b,g):
+                        change = 20*log10(variant[2][1][c]/a[2][1][c])
+                        if (not -7.03 <= change <= -6.97 or
+                            any(abs(a[2][i][c]-variant[2][i][c]) > 3 for i in (0,2))):
+                            raise ValueError(f"Benchmark missed or altered out-of-window samples: {a[2]} vs {variant[2]}")
+                    if any(abs(b[2][i][c]-g[2][i][c]) > 3 for i in (0,1,2)):
+                        raise ValueError("Gated and original result disagree")
                 if pair:
                     cpu.append(b[0]-a[0])
-                    mem.append(b[1]-a[1])
-                    print(f"{rate} Hz pair {pair}: bypass {a[:2]}, window {b[:2]}",flush=True)
-            print(f"DUCK_BENCH {rate} Hz / 60 s / 5 pairs: CPU delta {median(cpu):+.4f}s "
-                  f"(range {min(cpu):+.4f} to {max(cpu):+.4f}s); peak WS delta {median(mem):+.3f} MiB",flush=True)
+                    gated_cpu.append(g[0]-a[0])
+                    saved.append(b[0]-g[0])
+                    mem.append(g[1]-a[1])
+                    print(f"{rate} Hz triplet {pair}: bypass {a[:2]}, original {b[:2]}, gated {g[:2]}",flush=True)
+            print(f"DUCK_GATE_BENCH {rate} Hz / 60 s / 6 triplets: original CPU delta {median(cpu):+.4f}s, "
+                  f"gated CPU delta {median(gated_cpu):+.4f}s, gated CPU saved {median(saved):+.4f}s "
+                  f"(range {min(saved):+.4f} to {max(saved):+.4f}s); gated peak WS delta {median(mem):+.3f} MiB",flush=True)
             source.unlink()
 
 
