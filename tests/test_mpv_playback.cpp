@@ -190,6 +190,8 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
         player.setProperty("lightplay-smoke-pcm-rate", QVariant(testSinkRate == 0U ? diagnosticRate : testSinkRate));
         player.setProperty("lightplay-smoke-filter-rate", QVariant(diagnosticRate));
         player.setProperty("lightplay-smoke-pcm-stereo", QVariant(!stereoFixture.isEmpty()));
+        if (duckBenchmark >= 4)
+            player.setProperty("lightplay-smoke-require-duck-table", true);
         QString error;
         if (!player.initialise(0, &error)) {
             std::fprintf(stderr, "%s\n", qPrintable(error));
@@ -674,6 +676,8 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
         player.setProperty("lightplay-smoke-paced-pcm", QVariant(true));
         player.setProperty("lightplay-smoke-pcm-rate", QVariant(rate));
         player.setProperty("lightplay-smoke-pcm-stereo", QVariant(true));
+        if (table && !baseline)
+            player.setProperty("lightplay-smoke-require-duck-table", true);
         QString error;
         if (!player.initialise(0, &error)) {
             std::fprintf(stderr, "%s\n", qPrintable(error));
