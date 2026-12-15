@@ -781,7 +781,9 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
-    if (args.size() == 2 && args.at(1) == QStringLiteral("--test-live-duck-hold")) {
+    if (args.size() == 2 && (args.at(1) == QStringLiteral("--test-live-duck-hold") ||
+                             args.at(1) == QStringLiteral("--test-live-duck-rearm"))) {
+        const bool rearm = args.at(1) == QStringLiteral("--test-live-duck-rearm");
         QTemporaryDir dir;
         const auto input = dir.filePath(QStringLiteral("hold-input.wav"));
         if (!dir.isValid() || !writeFixture(input, true, true)) return 21;
@@ -796,8 +798,27 @@ int main(int argc, char* argv[]) {
         if (!player.openFile(input)) return 23;
         const auto epoch = player.testDuckEpoch();
         QTimer poll;
+        quint64 rearmEpoch = 0;
         poll.setInterval(25);
         QObject::connect(&poll, &QTimer::timeout, &app, [&] {
+            if (rearmEpoch != 0) {
+                if (!player.testTryDuckResume(rearmEpoch)) return;
+                poll.stop();
+                if (player.isPaused() || player.isMuted() ||
+                    player.testPublishDuck(epoch, 2, 9000000, QStringLiteral("-"))) {
+                    app.exit(28);
+                    return;
+                }
+                player.stop();
+                if (player.testTryDuckResume(rearmEpoch)) {
+                    app.exit(29);
+                    return;
+                }
+                std::puts("MPV_APP_DUCK_REARM_PASS backward_seek=1 new_graph=1 native_receipt=1 old_epoch_rejected=1 stop_retires=1");
+                app.exit(0);
+                return;
+            }
+            if (rearm && player.positionSeconds() < 0.90) return;
             const auto initial = player.testDuckReceipt();
             if (!initial || initial->nextUs == 0) return;
             poll.stop();
@@ -819,6 +840,13 @@ int main(int argc, char* argv[]) {
             player.setMuted(false);
             if (!player.isPaused() || !player.isMuted()) {
                 app.exit(26);
+                return;
+            }
+            if (rearm) {
+                rearmEpoch = player.testDuckEpoch();
+                if (player.testTryDuckResume(rearmEpoch) ||
+                    !player.testRequestDuckRearm(rearmEpoch, 0.5)) app.exit(30);
+                else poll.start();
                 return;
             }
             player.stop();
