@@ -9,7 +9,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: native-duck-live-player-${{ github.ref }}
+  group: native-duck-live-harness-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   windows:
