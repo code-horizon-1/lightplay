@@ -784,8 +784,10 @@ int main(int argc, char* argv[]) {
     const auto args = app.arguments();
     if (args.size() == 2 && (args.at(1) == QStringLiteral("--test-live-duck-hold") ||
                              args.at(1) == QStringLiteral("--test-live-duck-rearm") ||
-                             args.at(1) == QStringLiteral("--test-live-duck-pcm"))) {
-        const bool pcm = args.at(1) == QStringLiteral("--test-live-duck-pcm");
+                             args.at(1) == QStringLiteral("--test-live-duck-pcm") ||
+                             args.at(1) == QStringLiteral("--test-live-duck-cancel-pending"))) {
+        const bool cancelPending = args.at(1) == QStringLiteral("--test-live-duck-cancel-pending");
+        const bool pcm = cancelPending || args.at(1) == QStringLiteral("--test-live-duck-pcm");
         const bool rearm = pcm || args.at(1) == QStringLiteral("--test-live-duck-rearm");
         QTemporaryDir dir;
         const auto input = dir.filePath(QStringLiteral("hold-input.wav"));
@@ -911,7 +913,35 @@ int main(int argc, char* argv[]) {
                 rearmEpoch = player.testDuckEpoch();
                 if (player.testTryDuckResume(rearmEpoch) ||
                     !player.testRequestDuckRearm(rearmEpoch, 0.5)) app.exit(30);
-                else poll.start();
+                else if (cancelPending) {
+                    // No application event-poll can run between the seek request
+                    // and cancellation, so no new generation has been acknowledged.
+                    player.stop();
+                    player.play();
+                    player.togglePause();
+                    player.setMuted(false);
+                    if (player.testDuckEpoch() == rearmEpoch || !player.isPaused() ||
+                        !player.isMuted() || player.testTryDuckResume(rearmEpoch) ||
+                        player.testPublishDuck(rearmEpoch,1,9000000,QStringLiteral("-")) ||
+                        player.openFile(input) || heldAtBytes < 48000) {
+                        app.exit(34);
+                        return;
+                    }
+                    QTimer::singleShot(300, &app, [&] {
+                        const auto settledBytes = QFileInfo(capture).size();
+                        QTimer::singleShot(450, &app, [&,settledBytes] {
+                            if (settledBytes < heldAtBytes || QFileInfo(capture).size() != settledBytes ||
+                                !player.isPaused() || !player.isMuted() || player.testDuckReceipt() ||
+                                player.testTryDuckResume(rearmEpoch)) {
+                                app.exit(35);
+                                return;
+                            }
+                            std::printf("MPV_APP_DUCK_CANCEL_PENDING_PASS active_pcm_before=%lld stable_pcm_after=%lld stale_epoch_blocked=1\n",
+                                static_cast<long long>(heldAtBytes), static_cast<long long>(settledBytes));
+                            app.exit(0);
+                        });
+                    });
+                } else poll.start();
                 return;
             }
             player.stop();
