@@ -22,7 +22,7 @@ name: Build
 
 on:
   push:
-    branches: [main, dot/scan-wav-on-windows-fix]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -68,7 +68,6 @@ jobs:
           aqtsource: git+https://github.com/miurahr/aqtinstall.git@076e1659807d0b362a3ed684d54c2e9c775eb9c7
 
       - name: Fetch libmpv (LGPL) and verify SHA-256
-        if: github.ref != 'refs/heads/dot/scan-wav-on-windows-fix'
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri $env:LIBMPV_URL -OutFile mpv-dev.7z
@@ -89,12 +88,6 @@ jobs:
             -DLIGHTPLAY_BUILD_UI=ON -DLIGHTPLAY_BUILD_TESTS=ON `
             -DLIGHTPLAY_WITH_LIBMPV=ON
 
-      - name: Verify bounded WAV reader before the full build
-        run: |
-          cmake --build build --config Release --target lightplay_scan_wav_test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ctest --test-dir build -C Release -R '^lightplay_scan_wav$' --verbose
-
       - name: Build Release
         run: cmake --build build --config Release -j
 
@@ -102,7 +95,6 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Package portable ZIP
-        if: github.ref != 'refs/heads/dot/scan-wav-on-windows-fix'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force package | Out-Null
@@ -117,7 +109,6 @@ jobs:
           Write-Host ("Portable ZIP size: {0:N1} MB" -f $sizeMb)
 
       - name: Upload portable build
-        if: github.ref != 'refs/heads/dot/scan-wav-on-windows-fix'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: LightPlay-portable-windows
