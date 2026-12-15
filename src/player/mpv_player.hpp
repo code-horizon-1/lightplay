@@ -7,6 +7,9 @@
 #include <QVector>
 
 #include <atomic>
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+#include "player/live_duck_controller.hpp"
+#endif
 #include <functional>
 #include <utility>
 
@@ -48,6 +51,12 @@ public:
     [[nodiscard]] double speed() const;
     void setMuted(bool muted);
     [[nodiscard]] bool isMuted() const;
+
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    [[nodiscard]] std::optional<experimental::DuckReceipt> testDuckReceipt() const;
+    [[nodiscard]] quint64 testDuckEpoch() const noexcept { return testDuckEpoch_; }
+    bool testPublishDuck(quint64 epoch, qint64 seq, qint64 sealUs, const QString& rows);
+#endif
 
     // Frame / chapter / loop control (QQ Player parity).
     void frameStep();
@@ -184,6 +193,11 @@ signals:
     void errorOccurred(const QString& message);
 
 private:
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    bool testHoldDuckTimeline();
+    quint64 testDuckEpoch_ = 1;
+    bool testDuckHeld_ = false;
+#endif
     void pollEvents();
     bool command(const char* args[]);
     bool setOption(const char* name, const char* value);
