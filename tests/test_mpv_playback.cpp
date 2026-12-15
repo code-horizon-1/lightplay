@@ -867,6 +867,7 @@ int main(int argc, char* argv[]) {
                 qPrintable(id),fed,maxSampleDelta,reading.begin,reading.end,reading.peak,target-reading.peak);
             return reading;
         };
+        Reading reference{}, overlap{};
         auto task=std::async(std::launch::async,[&]() -> int {
             // The earlier run showed the pinned decoder's left/context
             // end excludes one sample. Verify every returned sample against
@@ -882,6 +883,8 @@ int main(int argc, char* argv[]) {
                 std::abs(context->peak-whole->peak)>.1 ||
                 std::abs(context->begin-whole->begin)>.021 || std::abs(context->end-whole->end)>.021)
                 return 94;
+            reference=*whole;
+            overlap=*context;
             std::printf("BOUNDARY_CONTEXT_DIAGNOSTIC_PASS partition_delta_db=%.3f context_delta_db=%.3f\n",
                 correctionGap,whole->peak-context->peak);
             return 0;
@@ -892,12 +895,108 @@ int main(int argc, char* argv[]) {
             if (task.wait_for(std::chrono::milliseconds{0})==std::future_status::ready)
                 app.exit(task.get());
         });
-        QTimer::singleShot(16000,&app,[&] { stop.store(true); app.exit(95); });
+        QTimer scanDeadline;
+        scanDeadline.setSingleShot(true);
+        QObject::connect(&scanDeadline,&QTimer::timeout,&app,[&] { stop.store(true); app.exit(95); });
+        scanDeadline.start(16000);
         check.start();
-        const int status=app.exec();
+        const int scanStatus=app.exec();
+        scanDeadline.stop();
+        check.stop();
         stop.store(true);
         if (task.valid()) task.wait();
-        return status;
+        if (scanStatus!=0) return scanStatus;
+
+        struct Ramp {
+            qint64 start{}, attack{}, hold{}, end{}, depth{};
+            QString wire() const {
+                return QStringLiteral("%1/%2/%3/%4/%5").arg(start).arg(attack)
+                    .arg(hold).arg(end).arg(depth);
+            }
+            double gain(double us) const {
+                const double share=us<=start || us>=end ? 0.0 :
+                    us<attack ? (us-start)/(attack-start) :
+                    us<=hold ? 1.0 : (end-us)/(end-hold);
+                return 1.0-share*(static_cast<double>(depth)/1e9);
+            }
+        };
+        const auto ramp=[&](const Reading& reading) {
+            return Ramp{qRound64((reading.begin-.250)*1e6),qRound64((reading.begin-.020)*1e6),
+                        qRound64(reading.end*1e6),qRound64((reading.end+.350)*1e6),
+                        qRound64((1.0-std::pow(10.0,(target-reading.peak)/20.0))*1e9)};
+        };
+        const auto golden=ramp(reference);
+        const auto rolling=ramp(overlap);
+        const auto row=rolling.wire();
+        if (rolling.start>=6000000 || rolling.end<=6000000 || row!=golden.wire()) return 96;
+        const auto capture=dir.filePath(QStringLiteral("seam.pcm"));
+        lightplay::player::MpvPlayer playback;
+        playback.setProperty("lightplay-smoke-live-duck",true);
+        playback.setProperty("lightplay-smoke-timed-pcm",capture);
+        if (!playback.initialise(0)) return 97;
+        playback.applyAudioSettings({});
+        if (!playback.openFile(source)) return 97;
+        const auto generation=playback.testDuckEpoch();
+        int publishes=0;
+        QTimer poll, drain;
+        poll.setInterval(25);
+        drain.setInterval(25);
+        int drainChecks=0;
+        QObject::connect(&poll,&QTimer::timeout,&app,[&] {
+            if (publishes==2) return;
+            const auto receipt=playback.testDuckReceipt();
+            const qint64 oldSeal=publishes==0 ? 3000000 : 6000000;
+            const qint64 newSeal=publishes==0 ? 6000000 : 13300000;
+            if (!receipt || receipt->nextUs<oldSeal-1700000) return;
+            if (receipt->sealUs!=oldSeal || receipt->sequence!=publishes ||
+                receipt->nextUs>=oldSeal-500000 ||
+                !playback.testPublishDuck(generation,publishes+1,newSeal,row)) {
+                app.exit(98); return;
+            }
+            ++publishes;
+            std::printf("BOUNDARY_PCM_COMMIT seq=%d cursor=%lld seal=%lld row=%s\n",
+                publishes,static_cast<long long>(receipt->nextUs),
+                static_cast<long long>(newSeal),qPrintable(row));
+        });
+        QObject::connect(&playback,&lightplay::player::MpvPlayer::playbackFinished,&app,[&] {
+            poll.stop();
+            drain.start();
+        });
+        QObject::connect(&drain,&QTimer::timeout,&app,[&] {
+            if (++drainChecks<40 && QFileInfo(capture).size()<qint64{frames}*2) return;
+            drain.stop();
+            QFile f(capture);
+            if (publishes!=2 || playback.testDuckEpoch()!=generation || !f.open(QIODevice::ReadOnly) ||
+                f.size()!=qint64{frames}*2) {
+                std::fprintf(stderr,"BOUNDARY_PCM_LENGTH publishes=%d bytes=%lld\n",
+                    publishes,static_cast<long long>(QFileInfo(capture).size()));
+                app.exit(99); return;
+            }
+            int maxError=0, firstPeak=0, secondPeak=0, quietBefore=0, quietAfter=0;
+            for (quint32 first=0; first<frames; first+=480) {
+                const auto n=std::min<quint32>(480,frames-first);
+                const auto raw=f.read(n*2);
+                if (raw.size()!=n*2) { app.exit(99); return; }
+                for (quint32 i=0; i<n; ++i) {
+                    const quint32 offset=first+i;
+                    const auto at=offset*1e6/rate;
+                    const int actual=qFromLittleEndian<qint16>(raw.constData()+i*2);
+                    const int expected=static_cast<int>(std::lround(fixtureSample(offset)*golden.gain(at)));
+                    maxError=std::max(maxError,std::abs(actual-expected));
+                    if (offset>=285600 && offset<288000) firstPeak=std::max(firstPeak,std::abs(actual));
+                    if (offset>=288000 && offset<301440) secondPeak=std::max(secondPeak,std::abs(actual));
+                    if (at<golden.start) quietBefore=std::max(quietBefore,std::abs(actual));
+                    if (at>golden.end) quietAfter=std::max(quietAfter,std::abs(actual));
+                }
+            }
+            std::printf("BOUNDARY_PCM_MATCH frames=%u max_error=%d left_peak=%d right_peak=%d quiet_pre=%d quiet_post=%d\n",
+                frames,maxError,firstPeak,secondPeak,quietBefore,quietAfter);
+            app.exit(maxError<=1 && std::abs(firstPeak-2416)<=2 && std::abs(secondPeak-4125)<=2 &&
+                     quietBefore==500 && quietAfter==500 ? 0 : 100);
+        });
+        QTimer::singleShot(21000,&app,[&] { app.exit(101); });
+        poll.start();
+        return app.exec();
     }
 
     if (args.size() == 2 && args.at(1) == QStringLiteral("--test-live-duck-rolling-analyzed")) {
