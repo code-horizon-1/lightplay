@@ -17,6 +17,9 @@
 #include <QtCore/qtenvironmentvariables.h>
 #endif
 #include <algorithm>
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+#include <charconv>
+#endif
 #include <cmath>
 
 // Minimal libmpv client-API declarations (function signatures only; the
@@ -46,6 +49,16 @@ using MpvSetOptionStringFn = int (*)(mpv_handle*, const char*, const char*);
 using MpvSetPropertyStringFn = int (*)(mpv_handle*, const char*, const char*);
 using MpvGetPropertyFn = int (*)(mpv_handle*, const char*, int, void*);
 using MpvCommandFn = int (*)(mpv_handle*, const char**);
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+struct MpvCommandNode {
+    union { char* string; int flag; std::int64_t integer; double number; void* ptr; } value;
+    int format;
+};
+using MpvCommandRetFn = int (*)(mpv_handle*, const char**, MpvCommandNode*);
+using MpvFreeNodeFn = void (*)(MpvCommandNode*);
+MpvCommandRetFn fnCommandRet = nullptr;
+MpvFreeNodeFn fnFreeNode = nullptr;
+#endif
 using MpvWaitEventFn = MpvEvent* (*)(mpv_handle*, double);
 using MpvErrorStringFn = const char* (*)(int);
 using MpvGetPropertyStringFn = char* (*)(mpv_handle*, const char*);
@@ -137,6 +150,15 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
         return false;
     }
 
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    if (property("lightplay-smoke-live-duck").toBool() &&
+        (!resolve(*library_, "mpv_command_ret", fnCommandRet) ||
+         !resolve(*library_, "mpv_free_node_contents", fnFreeNode))) {
+        if (errorOut != nullptr)
+            *errorOut = QStringLiteral("Missing experimental audio readback API.");
+        return false;
+    }
+#endif
     handle_ = fnCreate();
     if (handle_ == nullptr) {
         if (errorOut != nullptr) {
@@ -267,6 +289,9 @@ bool MpvPlayer::command(const char* args[]) {
 }
 
 bool MpvPlayer::openFile(const QString& pathOrUrl) {
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    if (testDuckHeld_) return false; // No fresh-graph barrier in this increment.
+#endif
     if (!security::isSafeMediaTarget(pathOrUrl.toStdString())) {
         emit errorOccurred(tr("Could not open: %1").arg(pathOrUrl));
         return false;  // scheme/option injection rejected
@@ -302,18 +327,38 @@ bool MpvPlayer::openFile(const QString& pathOrUrl) {
     return ok;
 }
 
-void MpvPlayer::play() { setPropertyString("pause", QStringLiteral("no")); }
+void MpvPlayer::play() {
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    if (testDuckHeld_) return;
+#endif
+    setPropertyString("pause", QStringLiteral("no"));
+}
 void MpvPlayer::pause() { setPropertyString("pause", QStringLiteral("yes")); }
 void MpvPlayer::togglePause() {
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    if (testDuckHeld_) return;
+#endif
     const char* args[] = {"cycle", "pause", nullptr};
     command(args);
 }
 void MpvPlayer::stop() {
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    if (property("lightplay-smoke-live-duck").toBool())
+        static_cast<void>(testHoldDuckTimeline());
+#endif
     const char* args[] = {"stop", nullptr};
     command(args);
 }
 
 void MpvPlayer::seekSeconds(double seconds, bool relative) {
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    if (property("lightplay-smoke-live-duck").toBool()) {
+        // Hold the device before permitting a graph/source transition.
+        // This trial does not yet have a verified new-generation seek barrier.
+        static_cast<void>(testHoldDuckTimeline());
+        return;
+    }
+#endif
     const QByteArray value = QByteArray::number(seconds, 'f', 3);
     const char* args[] = {"seek", value.constData(),
                           relative ? "relative" : "absolute", nullptr};
@@ -384,6 +429,8 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     }
     // Only for measuring one analyser-detected event before attempting any
     // production scheduler. All expression inputs are bounded numbers.
+    if (property("lightplay-smoke-live-duck").toBool())
+        filters << QStringLiteral("aeval@lp=val(ch):c=same:lp_native=1:lp_table=-:lp_until=3000000");
     const bool tableMode = property("lightplay-smoke-duck-table").toBool();
     const auto detected = property("lightplay-smoke-detected-duck-event").toList();
     if (!tableMode && detected.size() == 3) {
@@ -661,8 +708,65 @@ bool MpvPlayer::propertyFlag(const char* name, bool fallback) const {
 double MpvPlayer::speed() const { return propertyDouble("speed", 1.0); }
 
 void MpvPlayer::setMuted(bool muted) {
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    if (!muted && testDuckHeld_) return;
+#endif
     setPropertyString("mute", muted ? QStringLiteral("yes") : QStringLiteral("no"));
 }
+
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+bool MpvPlayer::testHoldDuckTimeline() {
+    if (!testDuckHeld_) {
+        ++testDuckEpoch_;
+        testDuckHeld_ = true;
+    }
+    const bool paused = setPropertyString("pause", QStringLiteral("yes"));
+    const bool muted = setPropertyString("mute", QStringLiteral("yes"));
+    if (paused && muted && isPaused() && isMuted()) return true;
+    const char* stopArgs[] = {"stop", nullptr};
+    static_cast<void>(command(stopArgs));
+    return false;
+}
+
+std::optional<experimental::DuckReceipt> MpvPlayer::testDuckReceipt() const {
+    if (!property("lightplay-smoke-live-duck").toBool() || handle_ == nullptr ||
+        fnCommandRet == nullptr || fnFreeNode == nullptr) return std::nullopt;
+    const char* args[] = {"af-command", "ride", "lp_table_status", "", "aeval@lp", nullptr};
+    MpvCommandNode node{};
+    if (fnCommandRet(handle_, args, &node) < 0) return std::nullopt;
+    const QByteArray wire = node.format == 1 && node.value.string
+        ? QByteArray(node.value.string) : QByteArray{};
+    fnFreeNode(&node);
+    const auto fields = wire.split('/');
+    if (fields.size() != 3 || wire.size() > 75) return std::nullopt;
+    std::int64_t val[3]{};
+    for (int i = 0; i < 3; ++i) {
+        const auto& f = fields.at(i);
+        const auto end = f.constData() + f.size();
+        const auto parsed = std::from_chars(f.constData(), end, val[i]);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || val[i] < 0)
+            return std::nullopt;
+    }
+    if (val[1] > val[2]) return std::nullopt;
+    return experimental::DuckReceipt{val[0], val[1], val[2]};
+}
+
+bool MpvPlayer::testPublishDuck(quint64 epoch, qint64 seq, qint64 sealUs, const QString& rows) {
+    if (testDuckHeld_ || epoch != testDuckEpoch_) return false;
+    const auto before = testDuckReceipt();
+    if (!before || seq <= 0 || before->sequence != seq - 1 ||
+        sealUs <= before->sealUs || before->sealUs - before->nextUs < 250000 ||
+        rows.isEmpty() || rows.size() > 8192) return false;
+    const auto arg = (QStringLiteral("%1/%2|").arg(seq).arg(sealUs) + rows).toLatin1();
+    const char* args[] = {"af-command", "ride", "lp_table_replace", arg.constData(), "aeval@lp", nullptr};
+    if (!command(args)) return false;
+    const auto after = testDuckReceipt();
+    if (after && after->sequence == seq && after->sealUs == sealUs &&
+        after->nextUs >= before->nextUs) return true;
+    static_cast<void>(testHoldDuckTimeline());
+    return false;
+}
+#endif
 
 bool MpvPlayer::isMuted() const { return propertyFlag("mute", false); }
 
