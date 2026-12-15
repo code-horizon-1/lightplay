@@ -1,0 +1,13 @@
+# Live duck table: app control contract (experimental)
+
+## Verified boundary
+
+Windows job 152457205513 (run 49520154658, head 68e6714995957274a171ad20ec52f612baf271f7) sent commands into an initialized libmpv filter while audio was already being written and the test source was gated. Digital stereo PCM at 48 kHz matched an immutable schedule byte-for-byte, with and without the independent downstream ceiling. The independent gain model differed by at most one S16 unit across 336,000 stereo frames. With the −12 dB ceiling requested, sample peak was 7,726 S16 units. Two updates accepted, four rejected. This is not a true-peak or physical device measurement, and it is not automatic app planning or a source/device handoff test. Do not distribute this DLL as a regular build.
+
+## Minimum app trial
+
+- Gate the trial off by default and verify native live-table capability before a protected request. No silent fallback to unprotected playback. Keep the independent ceiling configuration and state separate from the table; never change it as part of a publication.
+- Own requests and callbacks on the player control thread. A request contains a local generation, monotonically increasing sequence inside it, seal time, and bounded ramps. Drop queued results for a retired generation before calling mpv. Set the FFmpeg filter instance to a predictable name and send with the stored mpv label (configuration writes @duck, the command argument is duck). Advance the app seal only on a successful single-target command.
+- Media position displayed to the viewer is not the native render cursor. Expose the filter's actual consumed cursor/accepted seal via a test-only command/typed response before using a planner lead estimate. Until that readback exists, only staged input is suitable for this trial. Do not bypass a rejected extension by clearing/replacing the graph or weakening the limits.
+- For seek, stop/reopen, track change, cancellation and analyzer failure: retire the generation before changing the source or graph, pause and mute without altering the saved ceiling, discard old work, re-arm a plan against the new media timestamps, and resume only after native acceptance. Missing/late coverage is a hold, not a dry bypass. Add an explicit failure state and ensure GUI status does not say the output is protected while held.
+- Tests before widening access: seek backward/forward after a live handoff, cancel with publication queued, reopen with the same timestamp, missing coverage and wrong DLL, duplicate/reordered publications, and nonzero/negative timestamp origins. Verify output timing, no unprotected samples, and the downstream ceiling independently across the handoff. Device safety and power measurements remain separate.
