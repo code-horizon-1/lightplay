@@ -610,6 +610,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
     const bool ahead = mode == QStringLiteral("ahead");
     const bool seek = mode.startsWith(QStringLiteral("seek-"));
     const bool backward = mode.startsWith(QStringLiteral("back-"));
+    const bool nativeSeek = (seek || backward) && mode.endsWith(QStringLiteral("-native"));
     const bool baseline = mode == QStringLiteral("off") || mode == QStringLiteral("seek-off") ||
                           mode == QStringLiteral("back-off") || mode.startsWith(QStringLiteral("det-off-"));
     const bool late = mode == QStringLiteral("whole-late");
@@ -621,7 +622,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
         StreamingAnalyser whole(EventMapConfig{});
         whole.addChunk(samples.data(), frames);
         const auto result = whole.finalise(target, false);
-        if (generated) {
+        if (generated || nativeSeek) {
             if (result.map.events.size() != 1)
                 return 16;
             const auto& event = result.map.events.front();
@@ -672,7 +673,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
             }
         };
         auto openPrepared = [&] {
-            if (generated && !baseline) {
+            if ((generated || nativeSeek) && !baseline) {
                 player.setProperty("lightplay-smoke-duck-native-filter", QVariant(true));
                 player.setProperty("lightplay-smoke-detected-duck-event", QVariant(detected));
                 player.applyAudioSettings(audio);
@@ -765,7 +766,8 @@ int main(int argc, char* argv[]) {
              mode != QStringLiteral("back-off") && mode != QStringLiteral("back-count") &&
              mode != QStringLiteral("back-pts") && mode != QStringLiteral("det-off-a") &&
              mode != QStringLiteral("det-pts-a") && mode != QStringLiteral("det-off-b") &&
-             mode != QStringLiteral("det-pts-b")) || args.at(3).isEmpty() ||
+             mode != QStringLiteral("det-pts-b") && mode != QStringLiteral("seek-native") &&
+             mode != QStringLiteral("back-native")) || args.at(3).isEmpty() ||
             !qgetenv("LIGHTPLAY_TEST_POST_CEILING").isEmpty())
             return 1;
         return captureDuckStartup(app, mode, args.at(3));
