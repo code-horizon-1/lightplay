@@ -3,7 +3,6 @@
 #include <QBuffer>
 #include <QDataStream>
 
-#include <cmath>
 #include <cstdio>
 
 namespace {
@@ -66,6 +65,8 @@ int main() {
           decoded.sample==0.5F && decoded.second==-0.5F,"stereo pcm chunks");
     const auto mono=read(wav(1,24,1,sample("\0\0\x80",3)),1);
     check(mono.ok && mono.sample==-1.F && mono.frames==1,"mono signed 24-bit with padding");
+    const auto signed32=read(wav(1,32,1,sample("\0\0\0\xc0",4)),1);
+    check(signed32.ok && signed32.sample==-0.5F,"mono signed 32-bit PCM");
     const auto floating=read(wav(1,32,3,sample("\0\0\0\x3f",4)),1);
     check(floating.ok && floating.sample==0.5F,"mono IEEE float");
     const auto nonfinite=read(wav(1,32,3,sample("\0\0\xc0\x7f",4)),1);
