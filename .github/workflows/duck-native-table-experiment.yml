@@ -24,8 +24,8 @@ jobs:
           git -C test-ffmpeg apply "$PWD/vendor/ffmpeg/aeval-native-duck-table-experiment.patch"
           cd test-ffmpeg
           ./configure --disable-everything --disable-doc --disable-x86asm --disable-network \
-            --enable-ffmpeg --enable-protocol=file,pipe --enable-demuxer=wav --enable-muxer=s16le \
-            --enable-decoder=pcm_s16le --enable-encoder=pcm_s16le --enable-filter=aeval,aresample
+            --enable-ffmpeg --enable-protocol=file,pipe --enable-demuxer=wav --enable-muxer=pcm_s16le \
+            --enable-decoder=pcm_s16le --enable-encoder=pcm_s16le --enable-filter=aeval,aresample,aformat,atrim,anull
           make -j2 ffmpeg
       - name: Verify stereo overlap, unity spans and plan bounds in real filter output
         run: python3 tools/experiments/check-native-duck-table.py ./test-ffmpeg/ffmpeg
