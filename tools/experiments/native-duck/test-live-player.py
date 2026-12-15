@@ -198,7 +198,7 @@ def play(lib, target, source, live, ceiling):
         for k,v in opt.items():
             check(lib.mpv_set_option_string(handle,k.encode(),v.encode()), k)
         check(lib.mpv_initialize(handle), 'initialize')
-        check(lib.mpv_request_log_messages(handle,b'verbose'), 'logs')
+        check(lib.mpv_request_log_messages(handle,b'v'), 'logs')
         check(lib.mpv_stream_cb_add_ro(handle,b'lptimeline',None,open_cb), 'custom stream')
         check(command('loadfile','lptimeline://fixture'), 'loadfile')
         if live:
