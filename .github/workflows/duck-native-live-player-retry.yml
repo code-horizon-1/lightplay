@@ -1,0 +1,47 @@
+name: Rerun Windows libmpv handoff on pinned DLL
+on:
+  push:
+    branches: [dot/experiment-duck-live-player]
+    paths:
+      - 'tools/experiments/native-duck/test-live-player.py'
+      - '.github/workflows/duck-native-live-player-retry.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: native-duck-live-player-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify original candidate run and artifact identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $run = gh api repos/${{ github.repository }}/actions/runs/49499865492 | ConvertFrom-Json
+          if ($run.head_sha -ne 'd8c298cab8792c15d2b62de40d37f12dcce649e9') { throw 'Different candidate commit' }
+          $a = gh api repos/${{ github.repository }}/actions/artifacts/16865282475 | ConvertFrom-Json
+          if ($a.expired -or $a.workflow_run.id -ne 49499865492 -or $a.digest -ne 'sha256:2e5a2524d6acc6471dd68bc68b987a50af0428d3659524bb32e3a6001ba2b04d') {
+            throw 'Candidate artifact does not match the saved build'
+          }
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49499865492
+          name: test-only-lgpl-mpv-duck-live
+          path: mpv-dev
+      - name: Verify candidate DLL and actual PCM handoffs
+        shell: pwsh
+        run: |
+          $expected = ((Get-Content mpv-dev/SHA256SUMS.txt -Raw) -split '\s+')[0]
+          $actual = (Get-FileHash mpv-dev/libmpv-2.dll -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw 'Candidate libmpv checksum mismatch' }
+          Write-Host "Verified candidate DLL SHA256: $actual"
+          python tools/experiments/native-duck/test-live-player.py mpv-dev/libmpv-2.dll
+          exit $LASTEXITCODE
