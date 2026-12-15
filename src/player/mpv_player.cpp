@@ -430,7 +430,9 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     // Only for measuring one analyser-detected event before attempting any
     // production scheduler. All expression inputs are bounded numbers.
     if (property("lightplay-smoke-live-duck").toBool())
-        filters << QStringLiteral("aeval@lp=val(ch):c=same:lp_native=1:lp_table=-:lp_until=3000000");
+        filters << (testSeekBarrier_ > 0
+            ? QStringLiteral("aeval@lp=val(ch):c=same:lp_native=1:lp_table=200000/350000/1800000/2300000/500000000:lp_until=8000000")
+            : QStringLiteral("aeval@lp=val(ch):c=same:lp_native=1:lp_table=-:lp_until=3000000"));
     const bool tableMode = property("lightplay-smoke-duck-table").toBool();
     const auto detected = property("lightplay-smoke-detected-duck-event").toList();
     if (!tableMode && detected.size() == 3) {
@@ -596,7 +598,12 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
             filters << QStringLiteral("aresample=%1").arg(diagnosticRate);
     }
     // The label belongs to mpv's wrapper, not FFmpeg's graph grammar.
-    const QString chain = QStringLiteral("@ride:lavfi=[%1]").arg(filters.join(QLatin1Char(',')));
+    QString wrapper = QStringLiteral("ride");
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+    if (property("lightplay-smoke-live-duck").toBool())
+        wrapper = QString::fromLatin1(testDuckLabel());
+#endif
+    const QString chain = QStringLiteral("@%1:lavfi=[%2]").arg(wrapper, filters.join(QLatin1Char(',')));
     setPropertyString("af", chain);
     if (!settings.ceilingEnabled) {
         setPropertyDouble("volume", volumePercent_);
@@ -715,11 +722,15 @@ void MpvPlayer::setMuted(bool muted) {
 }
 
 #ifdef LIGHTPLAY_HEADLESS_SMOKE
+QByteArray MpvPlayer::testDuckLabel() const {
+    return QByteArray("lpduck") + QByteArray::number(testDuckEpoch_);
+}
+
 bool MpvPlayer::testHoldDuckTimeline() {
-    if (!testDuckHeld_) {
-        ++testDuckEpoch_;
-        testDuckHeld_ = true;
-    }
+    if (!testDuckHeld_) testWasMuted_ = isMuted();
+    ++testDuckEpoch_;
+    testDuckHeld_ = true;
+    testSeekBarrier_ = 0;
     const bool paused = setPropertyString("pause", QStringLiteral("yes"));
     const bool muted = setPropertyString("mute", QStringLiteral("yes"));
     if (paused && muted && isPaused() && isMuted()) return true;
@@ -731,7 +742,8 @@ bool MpvPlayer::testHoldDuckTimeline() {
 std::optional<experimental::DuckReceipt> MpvPlayer::testDuckReceipt() const {
     if (!property("lightplay-smoke-live-duck").toBool() || handle_ == nullptr ||
         fnCommandRet == nullptr || fnFreeNode == nullptr) return std::nullopt;
-    const char* args[] = {"af-command", "ride", "lp_table_status", "", "aeval@lp", nullptr};
+    const auto label = testDuckLabel();
+    const char* args[] = {"af-command", label.constData(), "lp_table_status", "", "aeval@lp", nullptr};
     MpvCommandNode node{};
     if (fnCommandRet(handle_, args, &node) < 0) return std::nullopt;
     const QByteArray wire = node.format == 1 && node.value.string
@@ -751,6 +763,39 @@ std::optional<experimental::DuckReceipt> MpvPlayer::testDuckReceipt() const {
     return experimental::DuckReceipt{val[0], val[1], val[2]};
 }
 
+bool MpvPlayer::testRequestDuckRearm(quint64 epoch, double targetSeconds) {
+    if (epoch != testDuckEpoch_ || !testDuckHeld_ || testSeekBarrier_ != 0 ||
+        !isPaused() || !isMuted() || !std::isfinite(targetSeconds) ||
+        targetSeconds < 0.2 || targetSeconds > 0.8) return false;
+    pollEvents(); // Consume events from the original timeline before arming.
+    testSeekBarrier_ = 1;
+    testSeekTarget_ = targetSeconds;
+    applyAudioSettings(audioSettings_); // New wrapper label and pre-sealed plan.
+    const QByteArray value = QByteArray::number(targetSeconds, 'f', 3);
+    const char* args[] = {"seek", value.constData(), "absolute+exact", nullptr};
+    if (command(args)) return true;
+    static_cast<void>(testHoldDuckTimeline());
+    return false;
+}
+
+bool MpvPlayer::testTryDuckResume(quint64 epoch) {
+    if (epoch != testDuckEpoch_ || !testDuckHeld_ || testSeekBarrier_ != 3 ||
+        !isPaused() || !isMuted() || propertyFlag("seeking", true) ||
+        std::abs(positionSeconds() - testSeekTarget_) > 0.12) return false;
+    const auto native = testDuckReceipt();
+    const auto targetUs = qRound64(testSeekTarget_ * 1000000.0);
+    if (!native || native->sequence != 0 || native->sealUs != 8000000 ||
+        native->nextUs < targetUs - 125000 || native->nextUs > targetUs + 650000)
+        return false;
+    if (!setPropertyString("pause", QStringLiteral("no")) ||
+        !setPropertyString("mute", testWasMuted_ ? QStringLiteral("yes") : QStringLiteral("no"))) {
+        static_cast<void>(testHoldDuckTimeline());
+        return false;
+    }
+    testDuckHeld_ = false;
+    return true;
+}
+
 bool MpvPlayer::testPublishDuck(quint64 epoch, qint64 seq, qint64 sealUs, const QString& rows) {
     if (testDuckHeld_ || epoch != testDuckEpoch_) return false;
     const auto before = testDuckReceipt();
@@ -758,7 +803,8 @@ bool MpvPlayer::testPublishDuck(quint64 epoch, qint64 seq, qint64 sealUs, const 
         sealUs <= before->sealUs || before->sealUs - before->nextUs < 250000 ||
         rows.isEmpty() || rows.size() > 8192) return false;
     const auto arg = (QStringLiteral("%1/%2|").arg(seq).arg(sealUs) + rows).toLatin1();
-    const char* args[] = {"af-command", "ride", "lp_table_replace", arg.constData(), "aeval@lp", nullptr};
+    const auto label = testDuckLabel();
+    const char* args[] = {"af-command", label.constData(), "lp_table_replace", arg.constData(), "aeval@lp", nullptr};
     if (!command(args)) return false;
     const auto after = testDuckReceipt();
     if (after && after->sequence == seq && after->sealUs == sealUs &&
@@ -1019,6 +1065,10 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
         if (event == nullptr || event->eventId == 0) {
             continue;
         }
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+        if (testSeekBarrier_ == 1 && event->eventId == 20) testSeekBarrier_ = 2;
+        if (testSeekBarrier_ == 2 && event->eventId == 21) testSeekBarrier_ = 3;
+#endif
         if (event->eventId == kMpvEventEndFile) {
             const auto* endFile =
                 static_cast<const MpvEventEndFile*>(event->data);
