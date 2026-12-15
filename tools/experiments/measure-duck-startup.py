@@ -70,7 +70,7 @@ def main(exe):
         # Same fixture after jumping to 0.400 s. Each clock is measured
         # against a seeked unfiltered control; never assume buffer timing.
         seek_reference = capture(exe, "seek-off", root / "seek-off.wav")
-        for mode in ("seek-count", "seek-pts"):
+        for mode in ("seek-native", "seek-count", "seek-pts"):
             seek_candidate = capture(exe, mode, root / f"{mode}.wav")
             for side, ref, candidate in zip("LR", seek_reference, seek_candidate):
                 def probe(x):
@@ -85,7 +85,7 @@ def main(exe):
                 print(f"{mode} {side}: seeked onset {b[0]/RATE:.5f}s, first {first:.3f}dB, total {total:.3f}dB, tail {b[3]} (baseline {a[3]})",flush=True)
                 if not 18390 <= a[2] <= 18435 or not 1020 <= a[3] <= 1028 or abs(a[0]-b[0]) > RATE//50:
                     errors.append(f"{mode} {side}: invalid matched seek reference/onset")
-                if mode == "seek-pts" and (not -7.35 <= first <= -6.65 or
+                if mode in ("seek-pts", "seek-native") and (not -7.35 <= first <= -6.65 or
                                             not -7.35 <= total <= -6.65 or abs(b[3]-a[3]) > 3):
                     errors.append(f"{mode} {side}: seek changed the window")
         def backward_probe(x, issued, label):
@@ -112,7 +112,7 @@ def main(exe):
                     for lo,hi in spans], max(map(abs,x[-RATE:-RATE//2]))
 
         back_reference, ref_issued = capture(exe, "back-off", root / "back-off.wav")
-        for mode in ("back-pts", "back-count"):
+        for mode in ("back-native", "back-pts", "back-count"):
             back_candidate, candidate_issued = capture(exe, mode, root / f"{mode}.wav")
             for side, ref, candidate in zip("LR", back_reference, back_candidate):
                 ref_events, quiet_ref = backward_probe(ref, ref_issued, "back-off " + side)
@@ -136,7 +136,7 @@ def main(exe):
                         abs(b_aligned-expected) > 0.020 or
                         abs(a_aligned-b_aligned) > 0.020):
                         errors.append(f"{mode} {side} pass {event}: unmatched media reference")
-                    if mode == "back-pts" and (not -7.35 <= first <= -6.65 or not -7.35 <= total <= -6.65):
+                    if mode in ("back-pts", "back-native") and (not -7.35 <= first <= -6.65 or not -7.35 <= total <= -6.65):
                         errors.append(f"{mode} {side} pass {event}: window misaligned")
         if errors:
             raise ValueError(f"Ducking or recovery failed: {errors}")
