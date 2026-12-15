@@ -71,7 +71,13 @@ int main() {
     check(floating.ok && floating.sample==0.5F,"mono IEEE float");
     const auto nonfinite=read(wav(1,32,3,sample("\0\0\xc0\x7f",4)),1);
     check(!nonfinite.ok && nonfinite.callbacks==0,"rejected float");
-    check(!read(stereo,1).ok && read(stereo,1).callbacks==0,"layout mismatch");
+    const auto mismatched=read(stereo,1);
+    check(!mismatched.ok && mismatched.callbacks==0,"layout mismatch");
+    auto wrongRate=stereo;
+    wrongRate[24]=0;
+    wrongRate[25]=static_cast<char>(0x7d); // 32 kHz is not the scan format
+    const auto rejectedRate=read(wrongRate);
+    check(!rejectedRate.ok && rejectedRate.callbacks==0,"sample rate mismatch");
     check(!read(stereo,2,999).ok && read(stereo,2,999).callbacks==0,"frame budget");
     check(!read(stereo.chopped(1)).ok && read(stereo.chopped(1)).callbacks==0,"truncated data");
     check(!read(stereo,2,1000,true).ok && read(stereo,2,1000,true).frames==0,"cancel before read");
