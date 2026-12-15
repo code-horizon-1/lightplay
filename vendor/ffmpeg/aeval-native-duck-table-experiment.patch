@@ -1,0 +1,229 @@
+--- a/libavfilter/aeval.c
++++ b/libavfilter/aeval.c
+@@ -55,6 +55,12 @@
+     VAR_VARS_NB
+ };
+ 
++#define LP_MAX_WINDOWS 128
++#define LP_MAX_OVERLAP 8
++typedef struct LPWindow {
++    double start, attack, hold, end, depth, rise, fall;
++} LPWindow;
++
+ typedef struct EvalContext {
+     const AVClass *class;
+     char *sample_rate_str;
+@@ -72,6 +78,12 @@
+     uint64_t n;
+     double var_values[VAR_VARS_NB];
+     double *channel_values;
++    /* LightPlay experimental candidate: one immutable media-time window. */
++    int lp_native;
++    double lp_start, lp_attack, lp_hold, lp_end, lp_depth;
++    char *lp_table;
++    LPWindow *lp_windows;
++    int lp_window_count;
+ } EvalContext;
+ 
+ static double val(void *priv, double ch)
+@@ -211,6 +223,7 @@
+ static av_cold void uninit(AVFilterContext *ctx)
+ {
+     EvalContext *eval = ctx->priv;
++    av_freep(&eval->lp_windows);
+     int i;
+ 
+     for (i = 0; i < eval->nb_channels; i++) {
+@@ -342,6 +355,13 @@
+     { "exprs", "set the '|'-separated list of channels expressions", OFFSET(exprs), AV_OPT_TYPE_STRING, {.str = NULL}, .flags = FLAGS },
+     { "channel_layout", "set channel layout", OFFSET(chlayout_str), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, FLAGS },
+     { "c",              "set channel layout", OFFSET(chlayout_str), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, FLAGS },
++    { "lp_native", "experimental timed native gain", OFFSET(lp_native), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, FLAGS },
++    { "lp_start",  "experimental ramp start", OFFSET(lp_start),  AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, 36000, FLAGS },
++    { "lp_attack", "experimental attack end", OFFSET(lp_attack), AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, 36000, FLAGS },
++    { "lp_hold",   "experimental hold end", OFFSET(lp_hold),    AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, 36000, FLAGS },
++    { "lp_end",    "experimental release end", OFFSET(lp_end),  AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, 36000, FLAGS },
++    { "lp_depth",  "experimental maximum attenuation in linear units", OFFSET(lp_depth), AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, 1, FLAGS },
++    { "lp_table", "experimental immutable window table", OFFSET(lp_table), AV_OPT_TYPE_STRING, {.str = NULL}, .flags = FLAGS },
+     { NULL }
+ };
+ 
+@@ -378,10 +398,85 @@
+     return 0;
+ }
+ 
++/* Locale-independent fields: start/attack/hold/end in integer us, followed
++ * by depth in parts per billion. Rows separated by '~'. */
++static int lp_read_uint(const char **input, int64_t limit, int64_t *result)
++{
++    const char *p = *input;
++    int64_t value = 0;
++    int digits = 0;
++    while (*p >= '0' && *p <= '9') {
++        const int d = *p++ - '0';
++        if (++digits > 11 || value > (limit - d) / 10)
++            return AVERROR(EINVAL);
++        value = value * 10 + d;
++    }
++    if (!digits)
++        return AVERROR(EINVAL);
++    *input = p;
++    *result = value;
++    return 0;
++}
++
++static int lp_parse_table(EvalContext *eval)
++{
++    const char *p = eval->lp_table;
++    int first = 0;
++    av_freep(&eval->lp_windows);
++    eval->lp_window_count = 0;
++    if (!eval->lp_native || !*p)
++        return AVERROR(EINVAL);
++    eval->lp_windows = av_calloc(LP_MAX_WINDOWS, sizeof(LPWindow));
++    if (!eval->lp_windows)
++        return AVERROR(ENOMEM);
++    while (*p) {
++        int64_t v[5];
++        const int n = eval->lp_window_count;
++        LPWindow *w;
++        if (n == LP_MAX_WINDOWS)
++            return AVERROR(EINVAL);
++        for (int j = 0; j < 5; ++j) {
++            if (lp_read_uint(&p, j == 4 ? 1000000000 : INT64_C(36000000000), &v[j]) < 0)
++                return AVERROR(EINVAL);
++            if (j < 4 && *p++ != '/')
++                return AVERROR(EINVAL);
++        }
++        if (!(v[0] < v[1] && v[1] <= v[2] && v[2] < v[3]))
++            return AVERROR(EINVAL);
++        w = &eval->lp_windows[n];
++        w->start = v[0] / 1000000.0;
++        w->attack = v[1] / 1000000.0;
++        w->hold = v[2] / 1000000.0;
++        w->end = v[3] / 1000000.0;
++        w->depth = v[4] / 1000000000.0;
++        w->rise = w->depth / (w->attack - w->start);
++        w->fall = w->depth / (w->end - w->hold);
++        if (n && (w[-1].start > w->start || w[-1].end > w->end))
++            return AVERROR(EINVAL);
++        while (first < n && eval->lp_windows[first].end <= w->start)
++            ++first;
++        if (n - first + 1 > LP_MAX_OVERLAP)
++            return AVERROR(EINVAL);
++        ++eval->lp_window_count;
++        if (*p && (*p++ != '~' || !*p))
++            return AVERROR(EINVAL);
++    }
++    return 0;
++}
++
+ static int aeval_config_output(AVFilterLink *outlink)
+ {
+     AVFilterContext *ctx = outlink->src;
+     EvalContext *eval = ctx->priv;
++
++    if (eval->lp_table) {
++        const int status = lp_parse_table(eval);
++        if (status < 0) {
++            av_log(outlink->src, AV_LOG_ERROR, "Invalid experimental window table\n");
++            return status;
++        }
++    }
++
+     AVFilterLink *inlink = ctx->inputs[0];
+     int ret;
+ 
+@@ -416,6 +511,92 @@
+     double t0;
+     int i, j;
+ 
++    if (eval->lp_window_count) {
++        const LPWindow *ws = eval->lp_windows;
++        const int count = eval->lp_window_count;
++        const double step = 1.0 / inlink->sample_rate;
++        int left = 0, right = count;
++        t0 = TS2T(in->pts, inlink->time_base);
++        if (!eval->same_chlayout || av_channel_layout_compare(&inlink->ch_layout, &outlink->ch_layout) ||
++            !isfinite(t0)) {
++            av_frame_free(&in);
++            return AVERROR(EINVAL);
++        }
++        // Recompute from frame timestamps, including the first frame after a seek.
++        while (left < right) {
++            const int mid = left + (right - left) / 2;
++            if (ws[mid].end <= t0)
++                left = mid + 1;
++            else
++                right = mid;
++        }
++        if (left == count || ws[left].start >= t0 + nb_samples * step)
++            return ff_filter_frame(outlink, in);
++        const int ret = av_frame_make_writable(in);
++        if (ret < 0) {
++            av_frame_free(&in);
++            return ret;
++        }
++        for (i = 0; i < nb_samples; ++i) {
++            const double t = t0 + i * step;
++            double gain = 1.0;
++            while (right < count && ws[right].start <= t)
++                ++right;
++            while (left < right && ws[left].end <= t)
++                ++left;
++            for (int k = left; k < right; ++k) {
++                const LPWindow *w = ws + k;
++                const double reduction = t < w->attack ? (t - w->start) * w->rise :
++                                         t <= w->hold ? w->depth : (w->end - t) * w->fall;
++                gain = FFMIN(gain, 1.0 - reduction);
++            }
++            if (gain < 1.0)
++                for (j = 0; j < inlink->ch_layout.nb_channels; ++j)
++                    ((double *)in->extended_data[j])[i] *= gain;
++        }
++        return ff_filter_frame(outlink, in);
++    }
++
++    if (eval->lp_native) {
++        const double start = eval->lp_start, attack = eval->lp_attack;
++        const double hold = eval->lp_hold, end = eval->lp_end;
++        const double depth = eval->lp_depth;
++        const double step = 1.0 / inlink->sample_rate;
++        t0 = TS2T(in->pts, inlink->time_base);
++        if (!eval->same_chlayout || av_channel_layout_compare(&inlink->ch_layout, &outlink->ch_layout) ||
++            !isfinite(t0) || !isfinite(depth) || depth < 0.0 || depth > 1.0 ||
++            !(start < attack && attack <= hold && hold < end)) {
++            av_log(inlink->dst, AV_LOG_ERROR, "Invalid native gain window, timestamp, or layout\n");
++            av_frame_free(&in);
++            return AVERROR(EINVAL);
++        }
++        if (t0 + nb_samples * step <= start || t0 >= end)
++            return ff_filter_frame(outlink, in);
++
++        const int ret = av_frame_make_writable(in);
++        if (ret < 0) {
++            av_frame_free(&in);
++            return ret;
++        }
++        const double attack_slope = depth / (attack - start);
++        const double release_slope = depth / (end - hold);
++        for (i = 0; i < nb_samples; i++) {
++            const double t = t0 + i * step;
++            double gain;
++            if (t <= start || t >= end)
++                continue;
++            if (t < attack)
++                gain = 1.0 - (t - start) * attack_slope;
++            else if (t <= hold)
++                gain = 1.0 - depth;
++            else
++                gain = 1.0 - (end - t) * release_slope;
++            for (j = 0; j < inlink->ch_layout.nb_channels; j++)
++                ((double *)in->extended_data[j])[i] *= gain;
++        }
++        return ff_filter_frame(outlink, in);
++    }
++
+     out = ff_get_audio_buffer(outlink, nb_samples);
+     if (!out) {
+         av_frame_free(&in);
