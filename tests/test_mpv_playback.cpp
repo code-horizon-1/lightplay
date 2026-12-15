@@ -201,6 +201,7 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
         if (duckBenchmark >= 2) {
             player.setProperty("lightplay-smoke-duck-short-circuit", QVariant(duckBenchmark == 3));
             player.setProperty("lightplay-smoke-duck-native-filter", QVariant(duckBenchmark == 4));
+            player.setProperty("lightplay-smoke-duck-table", QVariant(duckBenchmark == 4));
             player.setProperty("lightplay-smoke-detected-duck-event",
                                QVariant(QVariantList{QVariant(denseDuck ? 1.0 : 10.0),
                                                      QVariant(denseDuck ? 58.0 : 11.0), QVariant(-7.0)}));
@@ -575,7 +576,8 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
     if (!temp.isValid())
         return 1;
     const bool generated = mode.startsWith(QStringLiteral("det-"));
-    const bool multi = mode.startsWith(QStringLiteral("multi-"));
+    const bool table = mode.startsWith(QStringLiteral("table-"));
+    const bool multi = table || mode.startsWith(QStringLiteral("multi-"));
     const double stimulusStart = generated ? (mode.endsWith(QStringLiteral("-b")) ? 3.15 : 1.85) : 0.50;
     const double stimulusEnd = stimulusStart + 0.85;
     const auto source = temp.filePath(QStringLiteral("duck-input.wav"));
@@ -598,7 +600,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
         for (quint32 i = 0; i < frames; ++i) {
             const double t = static_cast<double>(i) / rate;
             const bool loud = t >= stimulusStart && t < stimulusEnd;
-            const bool second = multi && t >= 3.55 && t < 3.85;
+            const bool second = multi && t >= (table ? 1.84 : 3.55) && t < (table ? 2.14 : 3.85);
             const double level = second ? 26029.0 : loud ? 18427.0 : 1024.0;
             const double hz = second ? 1200.0 : loud ? 900.0 : 220.0;
             for (double sign : {1.0, -1.0}) {
@@ -616,7 +618,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
     const bool nativeSeek = (seek || backward) && mode.endsWith(QStringLiteral("-native"));
     const bool baseline = mode == QStringLiteral("off") || mode == QStringLiteral("seek-off") ||
                           mode == QStringLiteral("back-off") || mode.startsWith(QStringLiteral("det-off-")) ||
-                          mode == QStringLiteral("multi-off");
+                          mode == QStringLiteral("multi-off") || mode == QStringLiteral("table-off");
     const bool late = mode == QStringLiteral("whole-late");
     const bool window = mode == QStringLiteral("window") || ((seek || backward) && !baseline);
     const double target = *duckTargetDb(DuckStrength::standard);
@@ -692,6 +694,7 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
         };
         auto openPrepared = [&] {
             if (multi && !baseline) {
+                player.setProperty("lightplay-smoke-duck-table", QVariant(table));
                 player.setProperty("lightplay-smoke-native-duck-windows", QVariant(windows));
                 player.applyAudioSettings(audio);
             } else if ((generated || nativeSeek) && !baseline) {
@@ -789,7 +792,8 @@ int main(int argc, char* argv[]) {
              mode != QStringLiteral("det-pts-a") && mode != QStringLiteral("det-off-b") &&
              mode != QStringLiteral("det-pts-b") && mode != QStringLiteral("seek-native") &&
              mode != QStringLiteral("back-native") && mode != QStringLiteral("multi-off") &&
-             mode != QStringLiteral("multi-pts")) || args.at(3).isEmpty() ||
+             mode != QStringLiteral("multi-pts") && mode != QStringLiteral("table-off") &&
+             mode != QStringLiteral("table-pts")) || args.at(3).isEmpty() ||
             !qgetenv("LIGHTPLAY_TEST_POST_CEILING").isEmpty())
             return 1;
         return captureDuckStartup(app, mode, args.at(3));
