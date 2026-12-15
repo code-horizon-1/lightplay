@@ -834,7 +834,9 @@ int main(int argc, char* argv[]) {
             }
             const auto begin=static_cast<quint32>(startUs/1000000)*rate;
             const auto end=std::min(begin+span,frames);
-            StreamingAnalyser scan(EventMapConfig{});
+            EventMapConfig monoConfig{};
+            monoConfig.channels=1;
+            StreamingAnalyser scan(monoConfig);
             for (auto j=begin; j<end; j+=480)
                 scan.addChunk(decoded.data()+j,std::min<quint32>(480,end-j));
             const auto result=scan.finalise(target,false);
@@ -948,7 +950,9 @@ int main(int argc, char* argv[]) {
             if (analyzed) {
                 using namespace lightplay::analysis;
                 constexpr double target = -18.0;
-                StreamingAnalyser scanner(EventMapConfig{});
+                EventMapConfig monoConfig{};
+                monoConfig.channels=1;
+                StreamingAnalyser scanner(monoConfig);
                 for (quint32 j = 0; j < frames; j += 480)
                     scanner.addChunk(mono.data()+j, 480);
                 const auto result = scanner.finalise(target, false);
