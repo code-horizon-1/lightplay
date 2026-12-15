@@ -1,7 +1,5 @@
 name: Experimental libmpv live duck table
 on:
-  push:
-    branches: [dot/experiment-duck-live-player]
   workflow_dispatch:
 permissions:
   contents: read
