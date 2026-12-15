@@ -788,6 +788,102 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
+
+    if (args.size() == 2 && args.at(1) == QStringLiteral("--test-duck-boundary-context")) {
+        using namespace lightplay::analysis;
+        constexpr quint32 rate=48000, frames=rate*12;
+        constexpr double target=-18.0;
+        QTemporaryDir dir;
+        if (!dir.isValid()) return 91;
+        const auto source=dir.filePath(QStringLiteral("boundary.wav"));
+        {
+            QFile f(source);
+            if (!f.open(QIODevice::WriteOnly)) return 91;
+            QDataStream out(&f);
+            out.setByteOrder(QDataStream::LittleEndian);
+            out.writeRawData("RIFF",4); out << quint32{36+frames*2};
+            out.writeRawData("WAVEfmt ",8);
+            out << quint32{16} << quint16{1} << quint16{1} << rate
+                << quint32{rate*2} << quint16{2} << quint16{16};
+            out.writeRawData("data",4); out << quint32{frames*2};
+            for (quint32 i=0; i<frames; ++i) {
+                const double time=static_cast<double>(i)/rate;
+                const double amplitude=i>=285600 && i<288000 ? 8200.0 :
+                                       i>=288000 && i<301440 ? 14000.0 : 500.0;
+                out << static_cast<qint16>(std::lround(amplitude*std::sin(6.283185307179586*701.0*time)));
+            }
+            if (!f.flush() || out.status()!=QDataStream::Ok) return 91;
+        }
+        // Analyse the signal itself. The independent output ceiling must not
+        // mask a boundary error in this diagnostic.
+        qunsetenv("LIGHTPLAY_TEST_POST_CEILING");
+        lightplay::player::MpvPlayer player;
+        if (!player.initialise(0)) return 92;
+        struct Reading { double begin{}, end{}, peak{}; };
+        std::atomic<bool> stop{false};
+        const auto analyse=[&](double from, double length, const QString& id) -> std::optional<Reading> {
+            const auto scratch=dir.filePath(id+QStringLiteral(".wav"));
+            if (!player.dumpAudioSegmentToWav(source,from,length,0,scratch,&stop,nullptr,true))
+                return std::nullopt;
+            EventMapConfig config{};
+            config.channels=1;
+            StreamingAnalyser detector(config);
+            const auto expected=static_cast<quint32>(std::llround(length*rate));
+            quint32 fed=0;
+            QFile wav(scratch);
+            if (!wav.open(QIODevice::ReadOnly) ||
+                !lightplay::player::feedScanWav(wav,1,expected,stop,
+                    [&](const float* pcm,std::size_t n) {
+                        fed+=static_cast<quint32>(n);
+                        detector.addChunk(pcm,n);
+                    }) || fed!=expected) {
+                std::fprintf(stderr,"BOUNDARY_DECODE_FAIL id=%s expected=%u got=%u\n",
+                             qPrintable(id),expected,fed);
+                return std::nullopt;
+            }
+            wav.close();
+            if (!QFile::remove(scratch)) return std::nullopt;
+            const auto result=detector.finalise(target,false);
+            if (result.map.events.size()!=1) {
+                std::fprintf(stderr,"BOUNDARY_PLAN_FAIL id=%s events=%zu\n",qPrintable(id),result.map.events.size());
+                return std::nullopt;
+            }
+            const auto& event=result.map.events.front();
+            const Reading reading{from+event.startSeconds, from+event.endSeconds,event.peakDb};
+            std::printf("BOUNDARY_PLAN id=%s frames=%u start=%.4f end=%.4f peak=%.3f correction=%.3f\n",
+                qPrintable(id),fed,reading.begin,reading.end,reading.peak,target-reading.peak);
+            return reading;
+        };
+        auto task=std::async(std::launch::async,[&]() -> int {
+            const auto whole=analyse(0,12,QStringLiteral("whole"));
+            const auto left=analyse(0,6,QStringLiteral("left"));
+            const auto right=analyse(6,6,QStringLiteral("right"));
+            const auto context=analyse(5.5,1.5,QStringLiteral("context"));
+            if (!whole || !left || !right || !context) return 93;
+            const auto correctionGap=whole->peak-left->peak;
+            if (std::abs(whole->begin-5.950)>.021 || std::abs(whole->end-6.280)>.021 ||
+                std::abs(correctionGap-4.647)>.15 || std::abs(right->peak-whole->peak)>.1 ||
+                std::abs(context->peak-whole->peak)>.1 ||
+                std::abs(context->begin-whole->begin)>.021 || std::abs(context->end-whole->end)>.021)
+                return 94;
+            std::printf("BOUNDARY_CONTEXT_DIAGNOSTIC_PASS partition_delta_db=%.3f context_delta_db=%.3f\n",
+                correctionGap,whole->peak-context->peak);
+            return 0;
+        });
+        QTimer check;
+        check.setInterval(25);
+        QObject::connect(&check,&QTimer::timeout,&app,[&] {
+            if (task.wait_for(std::chrono::milliseconds{0})==std::future_status::ready)
+                app.exit(task.get());
+        });
+        QTimer::singleShot(16000,&app,[&] { stop.store(true); app.exit(95); });
+        check.start();
+        const int status=app.exec();
+        stop.store(true);
+        if (task.valid()) task.wait();
+        return status;
+    }
+
     if (args.size() == 2 && args.at(1) == QStringLiteral("--test-live-duck-rolling-analyzed")) {
         using namespace lightplay::analysis;
         constexpr quint32 rate=48000, frames=rate*20, span=rate*6;

@@ -71,5 +71,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/playback-smoke/Release/lightplay_playback_smoke.exe --test-live-duck-rolling-analyzed
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build/playback-smoke/Release/lightplay_playback_smoke.exe --test-duck-boundary-context
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item Env:LIGHTPLAY_TEST_POST_CEILING
           ctest --test-dir build -C Release --output-on-failure
