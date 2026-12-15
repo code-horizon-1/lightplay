@@ -198,7 +198,17 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
         lightplay::player::MpvPlayer::AudioSettings audio;
         audio.ceilingEnabled = duckBenchmark == 0;
         audio.ceilingDb = db;
-        if (duckBenchmark >= 2) {
+        if (duckBenchmark == 5) {
+            QVariantList plan;
+            plan.reserve(128);
+            for (int i=0; i<128; ++i) {
+                const int begin = 500 + 460*i;
+                plan.append(QVariant(QVariantList{QVariant(begin/1000.0), QVariant((begin+50)/1000.0),
+                                                 QVariant(i%2 ? -10.0 : -7.0)}));
+            }
+            player.setProperty("lightplay-smoke-duck-table", QVariant(true));
+            player.setProperty("lightplay-smoke-native-duck-windows", QVariant(plan));
+        } else if (duckBenchmark >= 2) {
             player.setProperty("lightplay-smoke-duck-short-circuit", QVariant(duckBenchmark == 3));
             player.setProperty("lightplay-smoke-duck-native-filter", QVariant(duckBenchmark == 4));
             player.setProperty("lightplay-smoke-duck-table", QVariant(duckBenchmark == 4));
@@ -833,11 +843,12 @@ int main(int argc, char* argv[]) {
         const auto mode = args.at(5);
         const bool dense = args.size() == 7 && args.at(6) == QStringLiteral("dense");
         if ((args.size() == 7 && !dense) || !valid || (rate != 48000U && rate != 96000U) || args.at(2).isEmpty() ||
-            args.at(3).isEmpty() || (mode != QStringLiteral("off") && mode != QStringLiteral("window") && mode != QStringLiteral("gated") && mode != QStringLiteral("native")))
+            args.at(3).isEmpty() || (mode != QStringLiteral("off") && mode != QStringLiteral("window") && mode != QStringLiteral("gated") && mode != QStringLiteral("native") &&
+                                      mode != QStringLiteral("capacity")))
             return 1;
         return measureOutput(app, -30.0, 100.0, false, args.at(3), rate,
                              QStringLiteral("benchmark"), args.at(2), 0U,
-                             mode == QStringLiteral("off") ? 1 : mode == QStringLiteral("window") ? 2 : mode == QStringLiteral("gated") ? 3 : 4, dense);
+                             mode == QStringLiteral("off") ? 1 : mode == QStringLiteral("window") ? 2 : mode == QStringLiteral("gated") ? 3 : mode == QStringLiteral("native") ? 4 : 5, dense);
     }
     if (args.size() == 5 && args.at(1) == QStringLiteral("--benchmark-ceiling")) {
         bool validRate = false;
