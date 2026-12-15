@@ -229,7 +229,7 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
     setOption("input-vo-keyboard", "no");
 #ifdef LIGHTPLAY_HEADLESS_SMOKE
     // A capture must reach EOF and close its WAV instead of pausing at the end.
-    setOption("keep-open", capturePath.isEmpty() ? "yes" : "no");
+    setOption("keep-open", capturePath.isEmpty() && timedCapture.isEmpty() ? "yes" : "no");
 #else
     setOption("keep-open", "yes");
 #endif
