@@ -31,7 +31,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           msystem: UCRT64
-          install: git make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-python
+          install: git make diffutils mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-python
       - name: Build and verify PCM on Linux
         if: runner.os == 'Linux'
         shell: bash
