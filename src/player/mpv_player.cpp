@@ -189,7 +189,12 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
            setOption("audio-format", "s16") &&
            setOption("audio-samplerate", captureRate.constData()) &&
            setOption("audio-channels", captureStereo ? "stereo" : "mono"));
-    if (!setOption("vo", "null") || !audioOutputReady ||
+    const auto timedCapture = property("lightplay-smoke-timed-pcm").toString().toUtf8();
+    const bool timedOutputReady = timedCapture.isEmpty() ||
+        (capturePath.isEmpty() && setOption("ao-null-format", "s16") &&
+         setOption("audio-samplerate", "48000") && setOption("audio-channels", "mono") &&
+         setOption("ao-null-lightplay-test-capture", timedCapture.constData()));
+    if (!setOption("vo", "null") || !audioOutputReady || !timedOutputReady ||
         !setOption("hwdec", "no")) {
         if (errorOut != nullptr) {
             *errorOut = QStringLiteral("Could not configure headless test outputs.");
