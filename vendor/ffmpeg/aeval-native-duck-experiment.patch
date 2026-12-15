@@ -1,0 +1,72 @@
+--- a/libavfilter/aeval.c
++++ b/libavfilter/aeval.c
+@@ -72,6 +72,9 @@
+     uint64_t n;
+     double var_values[VAR_VARS_NB];
+     double *channel_values;
++    /* LightPlay experimental candidate: one immutable media-time window. */
++    int lp_native;
++    double lp_start, lp_attack, lp_hold, lp_end, lp_depth;
+ } EvalContext;
+ 
+ static double val(void *priv, double ch)
+@@ -342,6 +345,12 @@
+     { "exprs", "set the '|'-separated list of channels expressions", OFFSET(exprs), AV_OPT_TYPE_STRING, {.str = NULL}, .flags = FLAGS },
+     { "channel_layout", "set channel layout", OFFSET(chlayout_str), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, FLAGS },
+     { "c",              "set channel layout", OFFSET(chlayout_str), AV_OPT_TYPE_STRING, {.str = NULL}, 0, 0, FLAGS },
++    { "lp_native", "experimental timed native gain", OFFSET(lp_native), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, FLAGS },
++    { "lp_start",  "experimental ramp start", OFFSET(lp_start),  AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, 36000, FLAGS },
++    { "lp_attack", "experimental attack end", OFFSET(lp_attack), AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, 36000, FLAGS },
++    { "lp_hold",   "experimental hold end", OFFSET(lp_hold),    AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, 36000, FLAGS },
++    { "lp_end",    "experimental release end", OFFSET(lp_end),  AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, 36000, FLAGS },
++    { "lp_depth",  "experimental maximum attenuation in linear units", OFFSET(lp_depth), AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, 1, FLAGS },
+     { NULL }
+ };
+ 
+@@ -416,6 +425,46 @@
+     double t0;
+     int i, j;
+ 
++    if (eval->lp_native) {
++        const double start = eval->lp_start, attack = eval->lp_attack;
++        const double hold = eval->lp_hold, end = eval->lp_end;
++        const double depth = eval->lp_depth;
++        const double step = 1.0 / inlink->sample_rate;
++        t0 = TS2T(in->pts, inlink->time_base);
++        if (!eval->same_chlayout || av_channel_layout_compare(&inlink->ch_layout, &outlink->ch_layout) ||
++            !isfinite(t0) || !isfinite(depth) || depth < 0.0 || depth > 1.0 ||
++            !(start < attack && attack <= hold && hold < end)) {
++            av_log(inlink->dst, AV_LOG_ERROR, "Invalid native gain window, timestamp, or layout\n");
++            av_frame_free(&in);
++            return AVERROR(EINVAL);
++        }
++        if (t0 + nb_samples * step <= start || t0 >= end)
++            return ff_filter_frame(outlink, in);
++
++        const int ret = av_frame_make_writable(in);
++        if (ret < 0) {
++            av_frame_free(&in);
++            return ret;
++        }
++        const double attack_slope = depth / (attack - start);
++        const double release_slope = depth / (end - hold);
++        for (i = 0; i < nb_samples; i++) {
++            const double t = t0 + i * step;
++            double gain;
++            if (t <= start || t >= end)
++                continue;
++            if (t < attack)
++                gain = 1.0 - (t - start) * attack_slope;
++            else if (t <= hold)
++                gain = 1.0 - depth;
++            else
++                gain = 1.0 - (end - t) * release_slope;
++            for (j = 0; j < inlink->ch_layout.nb_channels; j++)
++                ((double *)in->extended_data[j])[i] *= gain;
++        }
++        return ff_filter_frame(outlink, in);
++    }
++
+     out = ff_get_audio_buffer(outlink, nb_samples);
+     if (!out) {
+         av_frame_free(&in);
