@@ -215,9 +215,47 @@ def multi_main(exe, table=False):
                     raise ValueError(f"{side}: quiet region modified")
 
 
+def table_rewind_main(exe):
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        bypass, a_seek = capture(exe, "back-table-off", root/"reference.wav")
+        native, b_seek = capture(exe, "back-table-pts", root/"candidate.wav")
+        for side, ref, result in zip("LR",bypass,native):
+            for pcm, issued in ((ref,a_seek),(result,b_seek)):
+                if abs(len(pcm)/RATE-(issued+5.60)) > .55:
+                    raise ValueError(f"{side}: unexpected live rewind capture length")
+            for attempt, (x0,y0) in enumerate(((0,0),(len(ref)-6*RATE,len(result)-6*RATE)),1):
+                for number,(start,end,level,db) in enumerate(
+                        ((.50,1.35,18427,-7.0),(1.84,2.14,26029,-10.0)),1):
+                    def probe(pcm, origin):
+                        lo,hi=origin+round((start-.03)*RATE),origin+round((start+.03)*RATE)
+                        onset=next(i for i in range(lo,hi) if abs(pcm[i])>2250)
+                        return (onset-origin,max(map(abs,pcm[onset:onset+RATE//50])),
+                                max(map(abs,pcm[lo:origin+round(end*RATE)])))
+                    a,b=probe(ref,x0),probe(result,y0)
+                    f,p=20*log10(b[1]/a[1]),20*log10(b[2]/a[2])
+                    print(f"TABLE_REWIND {side} pass {attempt} event {number}: onset {b[0]/RATE:.5f}s, first {f:.3f}dB, peak {p:.3f}dB",flush=True)
+                    if abs(a[0]-b[0])>RATE*.020 or abs(a[2]-level)>15 or abs(f-db)>.35 or abs(p-db)>.35:
+                        raise ValueError(f"{side}: event missing or window changed after rewind")
+                errors=[]
+                for i in range(round(1.60*RATE),round(1.69*RATE)):
+                    t=i/RATE
+                    gain=min(1-(1-10**(-7/20))*(1.70-t)/.350,
+                             1-(1-10**(-10/20))*(t-1.59)/.230)
+                    errors.append(abs(result[y0+i]-round(ref[x0+i]*gain)))
+                lo,hi=(.08,.20) if attempt==1 else (4.4,5.5)
+                first,last=round(lo*RATE),round(hi*RATE)
+                quiet=[abs(ref[x0+i]-result[y0+i]) for i in range(first,last)]
+                print(f"TABLE_REWIND {side} pass {attempt}: overlap max error {max(errors)}, quiet max delta {max(quiet)}",flush=True)
+                if max(errors)>3 or max(quiet)>3 or not 1020 <= max(map(abs,ref[x0+first:x0+last])) <= 1028:
+                    raise ValueError(f"{side}: wrong overlap gain or altered unity section")
+
+
 if __name__ == "__main__":
     task = multi_main if "--multi-only" in sys.argv[2:] else detected_main if "--detected-only" in sys.argv[2:] else main
-    if "--table-only" in sys.argv[2:]:
+    if "--table-rewind" in sys.argv[2:]:
+        table_rewind_main(sys.argv[1])
+    elif "--table-only" in sys.argv[2:]:
         multi_main(sys.argv[1], table=True)
     else:
         task(sys.argv[1])
