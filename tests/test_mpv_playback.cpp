@@ -576,7 +576,8 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
     if (!temp.isValid())
         return 1;
     const bool generated = mode.startsWith(QStringLiteral("det-"));
-    const bool table = mode.startsWith(QStringLiteral("table-"));
+    const bool table = mode.startsWith(QStringLiteral("table-")) ||
+                       mode.startsWith(QStringLiteral("back-table-"));
     const bool multi = table || mode.startsWith(QStringLiteral("multi-"));
     const double stimulusStart = generated ? (mode.endsWith(QStringLiteral("-b")) ? 3.15 : 1.85) : 0.50;
     const double stimulusEnd = stimulusStart + 0.85;
@@ -618,7 +619,8 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
     const bool nativeSeek = (seek || backward) && mode.endsWith(QStringLiteral("-native"));
     const bool baseline = mode == QStringLiteral("off") || mode == QStringLiteral("seek-off") ||
                           mode == QStringLiteral("back-off") || mode.startsWith(QStringLiteral("det-off-")) ||
-                          mode == QStringLiteral("multi-off") || mode == QStringLiteral("table-off");
+                          mode == QStringLiteral("multi-off") || mode == QStringLiteral("table-off") ||
+                          mode == QStringLiteral("back-table-off");
     const bool late = mode == QStringLiteral("whole-late");
     const bool window = mode == QStringLiteral("window") || ((seek || backward) && !baseline);
     const double target = *duckTargetDb(DuckStrength::standard);
@@ -793,7 +795,8 @@ int main(int argc, char* argv[]) {
              mode != QStringLiteral("det-pts-b") && mode != QStringLiteral("seek-native") &&
              mode != QStringLiteral("back-native") && mode != QStringLiteral("multi-off") &&
              mode != QStringLiteral("multi-pts") && mode != QStringLiteral("table-off") &&
-             mode != QStringLiteral("table-pts")) || args.at(3).isEmpty() ||
+             mode != QStringLiteral("table-pts") && mode != QStringLiteral("back-table-off") &&
+             mode != QStringLiteral("back-table-pts")) || args.at(3).isEmpty() ||
             !qgetenv("LIGHTPLAY_TEST_POST_CEILING").isEmpty())
             return 1;
         return captureDuckStartup(app, mode, args.at(3));
