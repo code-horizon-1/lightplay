@@ -835,8 +835,15 @@ int main(int argc, char* argv[]) {
             quint32 fed=0;
             int maxSampleDelta=0;
             QFile wav(scratch);
-            if (!wav.open(QIODevice::ReadOnly) ||
-                !lightplay::player::feedScanWav(wav,1,expected,stop,
+            if (!wav.open(QIODevice::ReadOnly)) return std::nullopt;
+            const auto prefix=wav.peek(1024);
+            const auto dataHeader=prefix.indexOf("data",12);
+            const auto declaredData=dataHeader>=0 && dataHeader+8<=prefix.size()
+                ? qFromLittleEndian<quint32>(prefix.constData()+dataHeader+4) : 0U;
+            std::printf("BOUNDARY_WAV_HEADER id=%s bytes=%lld data_bytes=%u head=%s\n",
+                qPrintable(id),static_cast<long long>(wav.size()),declaredData,
+                prefix.left(96).toHex().constData());
+            if (!lightplay::player::feedScanWav(wav,1,expected,stop,
                     [&](const float* pcm,std::size_t n) {
                         for (std::size_t j=0; j<n; ++j) {
                             const auto absolute=first+fed+static_cast<quint32>(j);
