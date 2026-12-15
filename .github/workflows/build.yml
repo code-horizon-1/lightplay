@@ -67,24 +67,6 @@ jobs:
           cache: true
           aqtsource: git+https://github.com/miurahr/aqtinstall.git@076e1659807d0b362a3ed684d54c2e9c775eb9c7
 
-      # windows-2025 ships VS 2026 since 2026-06 (VS 2022 removed);
-      # Qt msvc2022_64 binaries are MSVC-ABI compatible with VS 2026.
-      - name: Configure
-        shell: pwsh
-        run: |
-          cmake -S . -B build -G "Visual Studio 18 2026" -A x64 `
-            -DLIGHTPLAY_BUILD_UI=ON -DLIGHTPLAY_BUILD_TESTS=ON `
-            -DLIGHTPLAY_WITH_LIBMPV=ON
-
-      - name: Verify bounded WAV reader before the full build
-        run: |
-          cmake --build build --config Release --target lightplay_scan_wav_test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ctest --test-dir build -C Release -R '^lightplay_scan_wav        run: cmake --build build --config Release -j
-
-      - name: Test on Windows (DSP ceiling hard gate)
-        run: ctest --test-dir build -C Release --output-on-failure
-
       - name: Fetch libmpv (LGPL) and verify SHA-256
         if: github.ref != 'refs/heads/dot/scan-wav-foundation'
         shell: pwsh
@@ -98,29 +80,20 @@ jobs:
           Get-ChildItem mpv-dev -Recurse -Filter libmpv-2.dll |
             Select-Object -First 1 -ExpandProperty FullName
 
-      - name: Package portable ZIP
-        if: github.ref != 'refs/heads/dot/scan-wav-foundation'
+      # windows-2025 ships VS 2026 since 2026-06 (VS 2022 removed);
+      # Qt msvc2022_64 binaries are MSVC-ABI compatible with VS 2026.
+      - name: Configure
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force package | Out-Null
-          Copy-Item build/Release/LightPlay.exe package/
-          $dll = Get-ChildItem mpv-dev -Recurse -Filter libmpv-2.dll |
-            Select-Object -First 1
-          Copy-Item $dll.FullName package/
-          windeployqt --release --no-translations package/LightPlay.exe
-          Copy-Item README.md, LICENSE, docs/THIRD_PARTY.md package/
-          Compress-Archive -Path package/* -DestinationPath LightPlay-portable.zip
-          $sizeMb = (Get-Item LightPlay-portable.zip).Length / 1MB
-          Write-Host ("Portable ZIP size: {0:N1} MB" -f $sizeMb)
+          cmake -S . -B build -G "Visual Studio 18 2026" -A x64 `
+            -DLIGHTPLAY_BUILD_UI=ON -DLIGHTPLAY_BUILD_TESTS=ON `
+            -DLIGHTPLAY_WITH_LIBMPV=ON
 
-      - name: Upload portable build
-        if: github.ref != 'refs/heads/dot/scan-wav-foundation'
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: LightPlay-portable-windows
-          path: LightPlay-portable.zip
-          if-no-files-found: error
- --output-on-failure
+      - name: Verify bounded WAV reader before the full build
+        run: |
+          cmake --build build --config Release --target lightplay_scan_wav_test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build -C Release -R '^lightplay_scan_wav$' --output-on-failure
 
       - name: Build Release
         run: cmake --build build --config Release -j
@@ -129,6 +102,7 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Package portable ZIP
+        if: github.ref != 'refs/heads/dot/scan-wav-foundation'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force package | Out-Null
@@ -143,6 +117,7 @@ jobs:
           Write-Host ("Portable ZIP size: {0:N1} MB" -f $sizeMb)
 
       - name: Upload portable build
+        if: github.ref != 'refs/heads/dot/scan-wav-foundation'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: LightPlay-portable-windows
