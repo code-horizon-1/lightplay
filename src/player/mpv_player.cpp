@@ -790,14 +790,32 @@ bool MpvPlayer::testTryDuckResume(quint64 epoch) {
             r ? static_cast<long long>(r->nextUs) : -1LL,
             r ? static_cast<long long>(r->sealUs) : -1LL);
     }
-    if (epoch != testDuckEpoch_ || !testDuckHeld_ || testSeekBarrier_ != 3 ||
-        !isPaused() || !isMuted() || propertyFlag("seeking", true) ||
-        std::abs(positionSeconds() - testSeekTarget_) > 0.12) return false;
+    const bool probing = testSeekBarrier_ == 4;
+    if (epoch != testDuckEpoch_ || !testDuckHeld_ ||
+        (testSeekBarrier_ != 3 && !probing) || !isMuted() ||
+        propertyFlag("seeking", true)) return false;
     const auto native = testDuckReceipt();
+    const auto position = positionSeconds();
     const auto targetUs = qRound64(testSeekTarget_ * 1000000.0);
     if (!native || native->sequence != 0 || native->sealUs != 8000000 ||
-        native->nextUs < targetUs - 125000 || native->nextUs > targetUs + 650000)
+        native->nextUs < targetUs - 125000 || native->nextUs > targetUs + 650000 ||
+        position > testSeekTarget_ + 0.12 || position < testSeekTarget_ - 0.32) {
+        static_cast<void>(testHoldDuckTimeline());
         return false;
+    }
+    if (position < testSeekTarget_ - 0.04) {
+        // ao-null was observed to restart paused with queued audio but
+        // presentation clock ~166ms short of the request. Let that queue
+        // drain while muted; held mode still blocks all public unmute paths.
+        if (!probing) {
+            if (!isPaused() || !setPropertyString("pause", QStringLiteral("no"))) {
+                static_cast<void>(testHoldDuckTimeline());
+                return false;
+            }
+            testSeekBarrier_ = 4;
+        }
+        return false;
+    }
     if (!setPropertyString("pause", QStringLiteral("no")) ||
         !setPropertyString("mute", testWasMuted_ ? QStringLiteral("yes") : QStringLiteral("no"))) {
         static_cast<void>(testHoldDuckTimeline());
@@ -1076,10 +1094,6 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
         if (event == nullptr || event->eventId == 0) {
             continue;
         }
-#ifdef LIGHTPLAY_HEADLESS_SMOKE
-        if (testSeekBarrier_ == 1 && event->eventId == 20) testSeekBarrier_ = 2;
-        if (testSeekBarrier_ == 2 && event->eventId == 21) testSeekBarrier_ = 3;
-#endif
         if (event->eventId == kMpvEventEndFile) {
             const auto* endFile =
                 static_cast<const MpvEventEndFile*>(event->data);
@@ -1273,6 +1287,10 @@ void MpvPlayer::pollEvents() {
         if (event->eventId == 0) {
             break;
         }
+#ifdef LIGHTPLAY_HEADLESS_SMOKE
+        if (testSeekBarrier_ == 1 && event->eventId == 20) testSeekBarrier_ = 2;
+        if (testSeekBarrier_ == 2 && event->eventId == 21) testSeekBarrier_ = 3;
+#endif
         if (event->eventId == kMpvEventEndFile) {
             const auto* endFile =
                 static_cast<const MpvEventEndFile*>(event->data);
