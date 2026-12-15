@@ -789,6 +789,7 @@ int main(int argc, char* argv[]) {
         if (!dir.isValid() || !writeFixture(input, true, true)) return 21;
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-live-duck", true);
+        player.setProperty("lightplay-smoke-duck-debug", rearm);
         QString error;
         if (!player.initialise(0, &error)) {
             std::fprintf(stderr, "%s\n", qPrintable(error));
@@ -854,7 +855,10 @@ int main(int argc, char* argv[]) {
             app.exit(0);
         });
         QTimer::singleShot(6000, &app, [&] {
-            std::fputs("Controller never saw native decoded cursor\n", stderr);
+            std::fprintf(stderr, "Rearm test timeout: epoch=%llu rearm_epoch=%llu pos=%.3f paused=%d muted=%d\n",
+                static_cast<unsigned long long>(player.testDuckEpoch()),
+                static_cast<unsigned long long>(rearmEpoch), player.positionSeconds(),
+                player.isPaused() ? 1 : 0, player.isMuted() ? 1 : 0);
             app.exit(27);
         });
         poll.start();
