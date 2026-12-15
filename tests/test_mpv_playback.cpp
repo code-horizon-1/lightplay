@@ -171,7 +171,7 @@ bool reportBenchmarkUsage() {
 int measureOutput(QCoreApplication& app, double db, double volume, bool liveChange = false,
                   const QString& diagnosticCapture = QString(), quint32 diagnosticRate = 48000U,
                   const QString& stereoFixture = {}, const QString& benchmarkInput = {},
-                  quint32 testSinkRate = 0U) {
+                  quint32 testSinkRate = 0U, int duckBenchmark = 0) {
     const bool benchmark = !benchmarkInput.isEmpty();
     const bool diagnostic = !diagnosticCapture.isEmpty();
     QTemporaryDir temp;
@@ -196,8 +196,12 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
             return 2;
         }
         lightplay::player::MpvPlayer::AudioSettings audio;
-        audio.ceilingEnabled = true;
+        audio.ceilingEnabled = duckBenchmark == 0;
         audio.ceilingDb = db;
+        if (duckBenchmark == 2) {
+            player.setProperty("lightplay-smoke-detected-duck-event",
+                               QVariant(QVariantList{QVariant(10.0), QVariant(11.0), QVariant(-7.0)}));
+        }
         player.applyAudioSettings(audio);
         player.setVolumePercent(liveChange ? 100.0 : volume);
         if (liveChange) {
@@ -788,6 +792,17 @@ int main(int argc, char* argv[]) {
         return captureTransitions(app, mode, args.at(3));
     }
 #ifdef Q_OS_WIN
+    if (args.size() == 6 && args.at(1) == QStringLiteral("--benchmark-duck")) {
+        bool valid = false;
+        const auto rate = args.at(4).toUInt(&valid);
+        const auto mode = args.at(5);
+        if (!valid || (rate != 48000U && rate != 96000U) || args.at(2).isEmpty() ||
+            args.at(3).isEmpty() || (mode != QStringLiteral("off") && mode != QStringLiteral("window")))
+            return 1;
+        return measureOutput(app, -30.0, 100.0, false, args.at(3), rate,
+                             QStringLiteral("benchmark"), args.at(2), 0U,
+                             mode == QStringLiteral("off") ? 1 : 2);
+    }
     if (args.size() == 5 && args.at(1) == QStringLiteral("--benchmark-ceiling")) {
         bool validRate = false;
         const auto rate = args.at(4).toUInt(&validRate);
