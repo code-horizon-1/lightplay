@@ -785,14 +785,18 @@ int main(int argc, char* argv[]) {
     if (args.size() == 2 && (args.at(1) == QStringLiteral("--test-live-duck-hold") ||
                              args.at(1) == QStringLiteral("--test-live-duck-rearm") ||
                              args.at(1) == QStringLiteral("--test-live-duck-pcm") ||
-                             args.at(1) == QStringLiteral("--test-live-duck-cancel-pending"))) {
+                             args.at(1) == QStringLiteral("--test-live-duck-cancel-pending") ||
+                             args.at(1) == QStringLiteral("--test-live-duck-analyzed"))) {
+        const bool analyzed = args.at(1) == QStringLiteral("--test-live-duck-analyzed");
         const bool cancelPending = args.at(1) == QStringLiteral("--test-live-duck-cancel-pending");
-        const bool pcm = cancelPending || args.at(1) == QStringLiteral("--test-live-duck-pcm");
+        const bool pcm = analyzed || cancelPending || args.at(1) == QStringLiteral("--test-live-duck-pcm");
         const bool rearm = pcm || args.at(1) == QStringLiteral("--test-live-duck-rearm");
         QTemporaryDir dir;
         const auto input = dir.filePath(QStringLiteral("hold-input.wav"));
         const auto capture = dir.filePath(QStringLiteral("seek-output.pcm"));
         if (!dir.isValid()) return 21;
+        QString rearmRows;
+        double expectedPeak = 7000.0;
         if (pcm) {
             QFile file(input);
             if (!file.open(QIODevice::WriteOnly)) return 21;
@@ -803,8 +807,40 @@ int main(int argc, char* argv[]) {
             out.writeRawData("WAVEfmt ",8);
             out << quint32{16} << quint16{1} << quint16{1} << rate << quint32{rate*2} << quint16{2} << quint16{16};
             out.writeRawData("data",4); out << quint32{frames*2};
-            for (quint32 i = 0; i < frames; ++i)
-                out << static_cast<qint16>(std::lround(14000.0*std::sin(6.283185307179586 * 701.0 * static_cast<double>(i) / rate)));
+            std::vector<float> mono;
+            if (analyzed) mono.reserve(frames);
+            for (quint32 i = 0; i < frames; ++i) {
+                const double t = static_cast<double>(i) / rate;
+                const double amp = analyzed && (t < 0.40 || t > 1.85) ? 500.0 : 14000.0;
+                const auto value = static_cast<qint16>(std::lround(amp * std::sin(6.283185307179586 * 701.0 * t)));
+                out << value;
+                if (analyzed) mono.push_back(value / 32768.0F);
+            }
+            if (analyzed) {
+                using namespace lightplay::analysis;
+                constexpr double target = -18.0;
+                StreamingAnalyser scanner(EventMapConfig{});
+                for (quint32 j = 0; j < frames; j += 480)
+                    scanner.addChunk(mono.data()+j, 480);
+                const auto result = scanner.finalise(target, false);
+                if (result.map.events.size() != 1) {
+                    std::fprintf(stderr,"Analyzer returned %zu events\n", result.map.events.size());
+                    return 36;
+                }
+                const auto& e = result.map.events.front();
+                const auto g = std::pow(10.0,std::min(0.0,target-e.peakDb)/20.0);
+                expectedPeak = g*14000.0;
+                if (e.startSeconds < 0.25 || e.startSeconds > 0.55 ||
+                    e.endSeconds < 1.65 || e.endSeconds > 2.1 ||
+                    expectedPeak < 3500 || expectedPeak > 5000) return 37;
+                rearmRows = QStringLiteral("%1/%2/%3/%4/%5")
+                    .arg(qRound64(std::max(0.0,e.startSeconds-.250)*1e6))
+                    .arg(qRound64((e.startSeconds-.020)*1e6))
+                    .arg(qRound64(e.endSeconds*1e6)).arg(qRound64((e.endSeconds+.350)*1e6))
+                    .arg(qRound64((1-g)*1e9));
+                std::printf("ANALYZED_REARM_PLAN start=%.4f end=%.4f expected_peak=%.2f\n",
+                            e.startSeconds,e.endSeconds,expectedPeak);
+            }
             if (!file.flush() || out.status() != QDataStream::Ok) return 21;
         } else if (!writeFixture(input, true, true)) return 21;
         lightplay::player::MpvPlayer player;
@@ -852,11 +888,10 @@ int main(int argc, char* argv[]) {
                     }
                 }
                 std::printf("DUCK_PCM_MEASURE total=%d before=%d after=%d mute_frames=%d\n",totalPeak,beforePeak,afterPeak,longest);
-                if (totalPeak > 8232 || beforePeak < 7350 || afterPeak < 6800 ||
-                    afterPeak > 7100 || longest < 128 || player.testTryDuckResume(rearmEpoch)) {
+                if (totalPeak > 8232 || beforePeak < 7350 || std::abs(afterPeak-expectedPeak) > (analyzed ? 125.0 : 100.0) || longest < 128 || player.testTryDuckResume(rearmEpoch)) {
                     app.exit(33); return;
                 }
-                std::puts("MPV_APP_DUCK_PCM_PASS");
+                std::puts(analyzed ? "MPV_APP_DUCK_ANALYZED_PASS" : "MPV_APP_DUCK_PCM_PASS");
                 app.exit(0);
                 return;
             }
@@ -912,7 +947,7 @@ int main(int argc, char* argv[]) {
             if (rearm) {
                 rearmEpoch = player.testDuckEpoch();
                 if (player.testTryDuckResume(rearmEpoch) ||
-                    !player.testRequestDuckRearm(rearmEpoch, 0.5)) app.exit(30);
+                    !player.testRequestDuckRearm(rearmEpoch, 0.5, rearmRows)) app.exit(30);
                 else if (cancelPending) {
                     // No application event-poll can run between the seek request
                     // and cancellation, so no new generation has been acknowledged.
