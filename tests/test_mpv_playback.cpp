@@ -790,7 +790,8 @@ int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
 
-    if (args.size() == 2 && args.at(1) == QStringLiteral("--test-duck-boundary-context")) {
+    const bool requireTiming=args.size()==2 && args.at(1)==QStringLiteral("--test-duck-boundary-native-timing");
+    if (requireTiming || (args.size() == 2 && args.at(1) == QStringLiteral("--test-duck-boundary-context"))) {
         using namespace lightplay::analysis;
         constexpr quint32 rate=48000, frames=rate*12;
         constexpr double target=-18.0;
@@ -825,8 +826,12 @@ int main(int argc, char* argv[]) {
         std::atomic<bool> stop{false};
         const auto analyse=[&](double from, double length, quint32 fixtureCount, const QString& id, quint32 documentedPreroll=0) -> std::optional<Reading> {
             const auto scratch=dir.filePath(id+QStringLiteral(".wav"));
-            if (!player.dumpAudioSegmentToWav(source,from,length,0,scratch,&stop,nullptr,true))
+            QString timing;
+            if (!player.dumpAudioSegmentToWav(source,from,length,0,scratch,&stop,nullptr,true,
+                                               requireTiming ? &timing : nullptr)) {
+                std::fprintf(stderr,"SCAN_TIMING_UNAVAILABLE id=%s\n",qPrintable(id));
                 return std::nullopt;
+            }
             EventMapConfig config{};
             config.channels=1;
             StreamingAnalyser detector(config);
@@ -834,6 +839,23 @@ int main(int argc, char* argv[]) {
             const auto first=static_cast<quint32>(std::llround(from*rate));
             quint32 fed=0;
             int maxSampleDelta=0;
+            quint32 preroll=documentedPreroll;
+            if (requireTiming) {
+                const auto fields=timing.split(QLatin1Char('/'));
+                if (fields.size()!=5 || fields.at(0)!=QStringLiteral("1")) return std::nullopt;
+                bool timeOk=false, sizeOk=false;
+                const auto firstNs=fields.at(1).toLongLong(&timeOk);
+                const auto count=fields.at(4).toUInt(&sizeOk);
+                if (!timeOk || !sizeOk || firstNs<0 || firstNs>12000000000LL ||
+                    fields.at(2)!=QStringLiteral("48000") || fields.at(3)!=QStringLiteral("1"))
+                    return std::nullopt;
+                const auto firstSample=qRound64(static_cast<double>(firstNs)*rate/1e9);
+                std::printf("SCAN_TIMING_RECEIPT id=%s ns=%lld first_sample=%lld frames=%u\n",
+                    qPrintable(id),static_cast<long long>(firstNs),static_cast<long long>(firstSample),count);
+                if (firstSample>first || first-firstSample>1) return std::nullopt;
+                preroll=static_cast<quint32>(first-firstSample);
+                if (preroll!=documentedPreroll || count!=fixtureCount+preroll) return std::nullopt;
+            }
             QFile wav(scratch);
             if (!wav.open(QIODevice::ReadOnly)) return std::nullopt;
             const auto prefix=wav.peek(1024);
@@ -843,10 +865,10 @@ int main(int argc, char* argv[]) {
             std::printf("BOUNDARY_WAV_HEADER id=%s bytes=%lld data_bytes=%u head=%s\n",
                 qPrintable(id),static_cast<long long>(wav.size()),declaredData,
                 prefix.left(96).toHex().constData());
-            if (!lightplay::player::feedScanWav(wav,1,expected+documentedPreroll,stop,
+            if (!lightplay::player::feedScanWav(wav,1,expected+preroll,stop,
                     [&](const float* pcm,std::size_t n) {
                         for (std::size_t j=0; j<n; ++j) {
-                            const auto absolute=first+fed+static_cast<quint32>(j)-documentedPreroll;
+                            const auto absolute=first+fed+static_cast<quint32>(j)-preroll;
                             const int got=static_cast<int>(std::lround(pcm[j]*32768.F));
                             if (absolute>=frames) {
                                 maxSampleDelta=65536;
@@ -855,11 +877,11 @@ int main(int argc, char* argv[]) {
                                     std::abs(got-static_cast<int>(fixtureSample(absolute))));
                             }
                         }
-                        const auto skip=fed<documentedPreroll
-                            ? std::min<std::size_t>(n,documentedPreroll-fed) : 0U;
+                        const auto skip=fed<preroll
+                            ? std::min<std::size_t>(n,preroll-fed) : 0U;
                         fed+=static_cast<quint32>(n);
                         if (n>skip) detector.addChunk(pcm+skip,n-skip);
-                    }) || fed!=fixtureCount+documentedPreroll || maxSampleDelta>1) {
+                    }) || fed!=fixtureCount+preroll || maxSampleDelta>1) {
                 std::fprintf(stderr,"BOUNDARY_DECODE_FAIL id=%s fixture_count=%u got=%u max_sample_delta=%d\n",
                              qPrintable(id),fixtureCount,fed,maxSampleDelta);
                 return std::nullopt;
@@ -874,7 +896,7 @@ int main(int argc, char* argv[]) {
             const auto& event=result.map.events.front();
             const Reading reading{from+event.startSeconds, from+event.endSeconds,event.peakDb};
             std::printf("BOUNDARY_PLAN id=%s frames=%u preroll=%u sample_delta=%d start=%.4f end=%.4f peak=%.3f correction=%.3f\n",
-                qPrintable(id),fed-documentedPreroll,documentedPreroll,maxSampleDelta,reading.begin,reading.end,reading.peak,target-reading.peak);
+                qPrintable(id),fed-preroll,preroll,maxSampleDelta,reading.begin,reading.end,reading.peak,target-reading.peak);
             return reading;
         };
         Reading reference{}, overlap{}, seamFirst{}, seamSecond{};

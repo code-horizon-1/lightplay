@@ -1039,8 +1039,10 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
                                       double lengthSeconds, int audioTrackId,
                                       const QString& wavPath,
                                       const std::atomic<bool>* cancelFlag,
-                                      QString* errorOut, bool preserveSourceLayout) {
+                                      QString* errorOut, bool preserveSourceLayout,
+                                      QString* timingReceipt) {
 #ifdef LIGHTPLAY_WITH_LIBMPV
+    if (timingReceipt != nullptr) timingReceipt->clear();
     if (fnCreate == nullptr) {
         if (errorOut != nullptr) {
             errorOut->clear(); // caller shows translated text (worker thread: no tr())
@@ -1090,7 +1092,11 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
     if (audioTrackId > 0) {
         setOpt("aid", QByteArray::number(audioTrackId));
     }
-    bool ok = fnInitialize(scan) >= 0;
+    // The stock scan does not request this property. The experimental
+    // scheduler must fail rather than guess if the module lacks timestamps.
+    const bool stampEnabled = timingReceipt == nullptr ||
+        fnSetOptionString(scan,"lightplay-scan-timing","yes") >= 0;
+    bool ok = stampEnabled && fnInitialize(scan) >= 0;
     if (ok) {
         const QByteArray utf8 = path.toUtf8();
         const char* args[] = {"loadfile", utf8.constData(), nullptr};
@@ -1116,6 +1122,15 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
             }
         }
     }
+    if (sawEof && timingReceipt != nullptr) {
+        char* stamp = fnGetPropertyString(scan,"lightplay-scan-timing");
+        if (stamp != nullptr) {
+            *timingReceipt = QString::fromLatin1(stamp);
+            fnFree(stamp);
+        } else {
+            sawError = true;
+        }
+    }
     fnTerminateDestroy(scan);
     if (!ok || sawError) {
         if (errorOut != nullptr) {
@@ -1132,6 +1147,7 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
     Q_UNUSED(wavPath);
     Q_UNUSED(cancelFlag);
     Q_UNUSED(preserveSourceLayout);
+    Q_UNUSED(timingReceipt);
     if (errorOut != nullptr) {
         *errorOut = tr("This build was compiled without libmpv support.");
     }

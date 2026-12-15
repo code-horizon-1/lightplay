@@ -120,7 +120,8 @@ public:
                                double lengthSeconds, int audioTrackId,
                                const QString& wavPath,
                                const std::atomic<bool>* cancelFlag,
-                               QString* errorOut, bool preserveSourceLayout = false);
+                               QString* errorOut, bool preserveSourceLayout = false,
+                               QString* timingReceipt = nullptr);
 
     // Transcode/trim/merge/GIF on a SECOND handle in mpv encoding
     // mode (options built+validated by lightplay_core encode_job).

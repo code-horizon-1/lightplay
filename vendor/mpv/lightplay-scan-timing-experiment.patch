@@ -1,0 +1,155 @@
+diff --git a/options/options.c b/options/options.c
+--- a/options/options.c
++++ b/options/options.c
+@@ -655,6 +655,7 @@
+ 
+     {"lavfi-complex", OPT_STRING(lavfi_complex), .flags = UPDATE_LAVFI_COMPLEX},
+ 
++    {"lightplay-scan-timing", OPT_BOOL(lightplay_scan_timing)},
+     {"audio-display", OPT_CHOICE(audio_display, {"no", 0},
+         {"embedded-first", 1}, {"external-first", 2})},
+ 
+diff --git a/options/options.h b/options/options.h
+--- a/options/options.h
++++ b/options/options.h
+@@ -326,6 +326,7 @@
+     bool subs_match_os_language;
+     int subs_fallback;
+     int subs_fallback_forced;
++    bool lightplay_scan_timing;
+     int audio_display;
+     char **display_tags;
+ 
+diff --git a/player/audio.c b/player/audio.c
+--- a/player/audio.c
++++ b/player/audio.c
+@@ -680,6 +680,40 @@
+     }
+ }
+ 
++// Record the frame after clipping, before the PCM sink discards timestamps.
++static void lp_scan_collect(struct MPContext *mpctx, struct mp_aframe *af, int n)
++{
++    if (!mpctx->opts->lightplay_scan_timing || mpctx->lp_scan_invalid)
++        return;
++    const int rate = mp_aframe_get_rate(af);
++    struct mp_chmap chmap = {0};
++    const double pts = mp_aframe_get_pts(af);
++    if (mpctx->lp_scan_finish || !mpctx->ao ||
++        strcmp(ao_get_name(mpctx->ao), "pcm") || mpctx->play_dir != 1 ||
++        rate != 48000 || pts == MP_NOPTS_VALUE || !isfinite(pts) ||
++        fabs(pts) > 36000 || !mp_aframe_get_chmap(af, &chmap) ||
++        chmap.num < 1 || chmap.num > 8 || n <= 0 ||
++        n > 20 * rate - mpctx->lp_scan_samples) {
++        mpctx->lp_scan_invalid = true;
++        return;
++    }
++    if (!mpctx->lp_scan_samples) {
++        mpctx->lp_scan_first_pts = pts;
++        mpctx->lp_scan_rate = rate;
++        mpctx->lp_scan_channels = chmap.num;
++        mpctx->lp_scan_chmap = chmap;
++    } else {
++        const double expected = mpctx->lp_scan_first_pts +
++                                (double)mpctx->lp_scan_samples / rate;
++        if (!mp_chmap_equals(&mpctx->lp_scan_chmap, &chmap) ||
++            fabs(pts - expected) * rate > 0.51) {
++            mpctx->lp_scan_invalid = true;
++            return;
++        }
++    }
++    mpctx->lp_scan_samples += n;
++}
++
+ static void ao_process(struct mp_filter *f)
+ {
+     struct ao_chain *ao_c = f->priv;
+@@ -735,6 +769,7 @@
+                 mp_pin_out_unread(f->ppins[0], frame);
+                 if (!ao_c->out_eof) {
+                     ao_c->out_eof = true;
++                    mpctx->lp_scan_finish = mpctx->opts->lightplay_scan_timing;
+                     mp_pin_in_write(ao_c->queue_filter->pins[0], MP_EOF_FRAME);
+                 }
+                 return;
+@@ -751,6 +786,7 @@
+             return;
+         }
+ 
++        lp_scan_collect(mpctx, af, samples);
+         mpctx->shown_aframes += samples;
+         double real_samplerate = mp_aframe_get_rate(af) / mpctx->audio_speed;
+         if (mpctx->video_status != STATUS_EOF)
+@@ -771,6 +807,7 @@
+ 
+         mp_pin_in_write(ao_c->queue_filter->pins[0], frame);
+     } else if (frame.type == MP_FRAME_EOF) {
++        mpctx->lp_scan_finish = mpctx->opts->lightplay_scan_timing;
+         MP_VERBOSE(mpctx, "audio filter EOF\n");
+ 
+         ao_c->out_eof = true;
+diff --git a/player/command.c b/player/command.c
+--- a/player/command.c
++++ b/player/command.c
+@@ -910,6 +910,22 @@
+     return property_time(action, arg, playing_audio_pts(mpctx));
+ }
+ 
++// Read only after the bounded PCM scan has completed.
++static int mp_property_lightplay_scan_timing(void *ctx, struct m_property *prop,
++                                              int action, void *arg)
++{
++    struct MPContext *mpctx = ctx;
++    if (!mpctx->opts->lightplay_scan_timing || !mpctx->lp_scan_finish ||
++        mpctx->lp_scan_invalid || mpctx->lp_scan_samples <= 0)
++        return M_PROPERTY_UNAVAILABLE;
++    const long long start = llround(mpctx->lp_scan_first_pts * 1000000000.0);
++    char receipt[128];
++    snprintf(receipt, sizeof(receipt), "1/%lld/%d/%d/%lld", start,
++             mpctx->lp_scan_rate, mpctx->lp_scan_channels,
++             (long long)mpctx->lp_scan_samples);
++    return m_property_strdup_ro(action, arg, receipt);
++}
++
+ static bool time_remaining(MPContext *mpctx, double *remaining)
+ {
+     double len = get_time_length(mpctx);
+@@ -4738,6 +4754,7 @@
+     {"percent-pos", mp_property_percent_pos},
+     {"time-pos", mp_property_time_pos},
+     {"time-remaining", mp_property_remaining},
++    {"lightplay-scan-timing", mp_property_lightplay_scan_timing},
+     {"audio-pts", mp_property_audio_pts},
+     {"playtime-remaining", mp_property_playtime_remaining},
+     M_PROPERTY_ALIAS("playback-time", "time-pos"),
+diff --git a/player/core.h b/player/core.h
+--- a/player/core.h
++++ b/player/core.h
+@@ -347,6 +347,13 @@
+     int num_next_frames;
+     struct mp_image *saved_frame;   // for hrseek_lastframe and hrseek_backstep
+ 
++    // Per-handle receipt for an explicitly enabled, bounded local PCM scan.
++    int lp_scan_rate, lp_scan_channels;
++    int64_t lp_scan_samples;
++    double lp_scan_first_pts;
++    struct mp_chmap lp_scan_chmap;
++    bool lp_scan_finish, lp_scan_invalid;
++
+     enum playback_status video_status, audio_status;
+     bool restart_complete;
+     int play_dir;
+diff --git a/player/loadfile.c b/player/loadfile.c
+--- a/player/loadfile.c
++++ b/player/loadfile.c
+@@ -1820,6 +1820,10 @@
+ {
+     struct MPOpts *opts = mpctx->opts;
+ 
++    mpctx->lp_scan_samples = 0;
++    mpctx->lp_scan_finish = false;
++    mpctx->lp_scan_invalid = false;
++
+     mp_assert(mpctx->stop_play);
+     mpctx->stop_play = 0;
+ 

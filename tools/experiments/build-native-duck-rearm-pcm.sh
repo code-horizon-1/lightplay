@@ -14,8 +14,10 @@ export LP_RECOVERY_PATCH="$root/vendor/ffmpeg/alimiter-recovery.patch"
 export LP_POST_PATCH="$root/vendor/mpv/post-conversion-ceiling-experiment.patch"
 export LP_PCM_PATCH="$root/vendor/mpv/timed-null-pcm-capture-test.patch"
 export LP_CURSOR_PATCH="$root/vendor/mpv/live-duck-cursor-test.patch"
+export LP_SCAN_TIMING_PATCH="$root/vendor/mpv/lightplay-scan-timing-experiment.patch"
 printf '%s  %s\n' 3c965e2b91bd0bc517d00b6d8fc2efeb31f4e2d15ad8d63f46ac3f35497be230 "$LP_POST_PATCH" | sha256sum -c -
 printf '%s  %s\n' 8f89fef979408ec3cddf916108fd2d59fc69769630ab33ab3d504d5195774fed "$LP_RECOVERY_PATCH" | sha256sum -c -
+printf '%s  %s\n' 25e98f944ca54784dd839819432948e493fd3814d1bca9a1aa043f37854c26af "$LP_SCAN_TIMING_PATCH" | sha256sum -c -
 fetch_pinned() {
   local directory="$1" url="$2" sha="$3"
   git init --quiet "$directory"
@@ -82,6 +84,8 @@ add = r'''
     git -C "$srcdir/mpv" apply --index "$LP_CURSOR_PATCH"
     git -C "$srcdir/mpv" apply --check "$LP_PCM_PATCH"
     git -C "$srcdir/mpv" apply --index "$LP_PCM_PATCH"
+    git -C "$srcdir/mpv" apply --check "$LP_SCAN_TIMING_PATCH"
+    git -C "$srcdir/mpv" apply --index "$LP_SCAN_TIMING_PATCH"
     git -C "$srcdir/mpv" -c user.name=LightPlay-CI -c user.email=lightplay-ci@users.noreply.github.com -c core.hooksPath=/dev/null commit -qm "Add experimental post-conversion ceiling"
     git -C "$srcdir/mpv" update-ref refs/remotes/origin/lightplay-ci HEAD
     git -C "$srcdir/mpv" branch --set-upstream-to=origin/lightplay-ci lightplay-ci
@@ -111,6 +115,7 @@ test "$(git -C src_packages/mpv rev-parse HEAD^)" = "$LP_MPV_COMMIT"
 git -C src_packages/mpv apply --reverse --check "$LP_POST_PATCH"
 git -C src_packages/mpv apply --reverse --check "$LP_CURSOR_PATCH"
 git -C src_packages/mpv apply --reverse --check "$LP_PCM_PATCH"
+git -C src_packages/mpv apply --reverse --check "$LP_SCAN_TIMING_PATCH"
 test "$(git -C src_packages/ffmpeg rev-parse HEAD^)" = "$LP_FFMPEG_COMMIT"
 git -C src_packages/ffmpeg apply --reverse --check "$LP_RECOVERY_PATCH"
 git -C src_packages/ffmpeg apply --reverse --check "$LP_NATIVE_DUCK_PATCH"
@@ -121,5 +126,5 @@ test "${#archives[@]}" -eq 1
 mapfile -t dlls < <(find "$work/unpacked" -name libmpv-2.dll -type f)
 test "${#dlls[@]}" -eq 1
 cp "${dlls[0]}" "$out/libmpv-2.dll"
-cp "$LP_NATIVE_DUCK_PATCH" "$LP_RECOVERY_PATCH" "$LP_POST_PATCH" "$LP_CURSOR_PATCH" "$LP_PCM_PATCH" src_packages/mpv/Copyright src_packages/ffmpeg/COPYING.LGPLv2.1 "$out/"
+cp "$LP_NATIVE_DUCK_PATCH" "$LP_RECOVERY_PATCH" "$LP_POST_PATCH" "$LP_CURSOR_PATCH" "$LP_PCM_PATCH" "$LP_SCAN_TIMING_PATCH" src_packages/mpv/Copyright src_packages/ffmpeg/COPYING.LGPLv2.1 "$out/"
 (cd "$out" && sha256sum libmpv-2.dll > SHA256SUMS.txt)
