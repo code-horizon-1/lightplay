@@ -18,6 +18,10 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <future>
 
 #include <cstdio>
 #ifdef Q_OS_WIN
@@ -779,6 +783,71 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
 
 } // namespace
 
+
+namespace {
+bool feedDecodedDuckWav(const QString& path, lightplay::analysis::StreamingAnalyser& scan,
+                        quint32 requestedFrames, const std::atomic<bool>& cancelled,
+                        quint32& frameCount) {
+    QFile wav(path);
+    constexpr qint64 kHeaderBudget = 64 * 1024;
+    if (!wav.open(QIODevice::ReadOnly) || wav.size() < 44 ||
+        wav.size() > kHeaderBudget + (static_cast<qint64>(requestedFrames) + 4096) * 8)
+        return false;
+    const auto header = wav.read(12);
+    if (header.size() != 12 || header.mid(0,4) != "RIFF" || header.mid(8,4) != "WAVE" ||
+        qFromLittleEndian<quint32>(header.constData()+4) + 8LL != wav.size()) return false;
+    quint16 tag = 0, align = 0, bits = 0;
+    while (!cancelled.load() && wav.pos() + 8 <= wav.size() && wav.pos() <= kHeaderBudget) {
+        const auto chunk = wav.read(8);
+        if (chunk.size() != 8) return false;
+        const qint64 size = qFromLittleEndian<quint32>(chunk.constData()+4);
+        const qint64 next = wav.pos() + size + size%2;
+        if (next > wav.size()) return false;
+        if (chunk.startsWith("fmt ")) {
+            if (size < 16 || size > 256 || tag != 0) return false;
+            const auto fmt = wav.read(size);
+            if (fmt.size() != size) return false;
+            tag = qFromLittleEndian<quint16>(fmt.constData());
+            const auto channels = qFromLittleEndian<quint16>(fmt.constData()+2);
+            const auto rate = qFromLittleEndian<quint32>(fmt.constData()+4);
+            align = qFromLittleEndian<quint16>(fmt.constData()+12);
+            bits = qFromLittleEndian<quint16>(fmt.constData()+14);
+            if (tag == 0xfffe && size >= 40) {
+                constexpr char kWaveTail[] = "\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71";
+                if (fmt.mid(26,14) != QByteArray(kWaveTail,14)) return false;
+                tag = qFromLittleEndian<quint16>(fmt.constData()+24);
+            }
+            if (channels != 2 || rate != 48000 || align != bits/4 ||
+                !((tag == 1 && bits == 16) || (tag == 3 && bits == 32))) return false;
+        } else if (chunk.startsWith("data")) {
+            if (tag == 0 || align == 0 || size % align != 0) return false;
+            frameCount = static_cast<quint32>(size / align);
+            if (frameCount + 4096 < requestedFrames || frameCount > requestedFrames + 4096) return false;
+            std::array<float,960> pcm{};
+            for (quint32 i=0; i<frameCount; i+=480) {
+                if (cancelled.load()) return false;
+                const auto n = std::min<quint32>(480,frameCount-i);
+                const auto raw = wav.read(n*align);
+                if (raw.size() != n*align) return false;
+                for (quint32 j=0; j<n*2; ++j) {
+                    if (tag == 1) {
+                        pcm[j] = qFromLittleEndian<qint16>(raw.constData()+j*2)/32768.0F;
+                    } else {
+                        const auto word = qFromLittleEndian<quint32>(raw.constData()+j*4);
+                        std::memcpy(&pcm[j],&word,sizeof(word));
+                        if (!std::isfinite(pcm[j])) return false;
+                    }
+                }
+                scan.addChunk(pcm.data(),n);
+            }
+            return true;
+        }
+        if (!wav.seek(next)) return false;
+    }
+    return false;
+}
+} // namespace
+
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
@@ -789,8 +858,6 @@ int main(int argc, char* argv[]) {
         QTemporaryDir dir;
         const auto source=dir.filePath(QStringLiteral("rolling.wav"));
         const auto capture=dir.filePath(QStringLiteral("rolling.pcm"));
-        std::vector<float> decoded;
-        decoded.reserve(frames);
         if (!dir.isValid()) return 41;
         {
             QFile f(source);
@@ -807,45 +874,76 @@ int main(int argc, char* argv[]) {
                 const auto v=static_cast<qint16>(std::lround((loud ? 14000.0 : 500.0) *
                     std::sin(6.283185307179586*701.0*t)));
                 out << v;
-                decoded.push_back(v/32768.0F);
             }
             if (!f.flush() || out.status()!=QDataStream::Ok) return 41;
         }
+        // Do not let the test-only global post ceiling limit the separate analyser.
+        qunsetenv("LIGHTPLAY_TEST_POST_CEILING");
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-live-duck",true);
         player.setProperty("lightplay-smoke-timed-pcm",capture);
         if (!player.initialise(0)) return 42;
-        player.applyAudioSettings({});
+        lightplay::player::MpvPlayer::AudioSettings audio;
+        audio.ceilingEnabled = true;
+        audio.ceilingDb = -12.0;
+        player.applyAudioSettings(audio);
         if (!player.openFile(source)) return 42;
         const auto generation=player.testDuckEpoch();
         int published=0;
+        quint32 decodedFrames=0;
+        EventMapConfig config{};
+        config.channels=2;
+        using ScanResult = decltype(std::declval<StreamingAnalyser&>().finalise(-18.0,false));
+        struct Reply { bool ok{}; quint32 frames{}; ScanResult result; };
+        std::atomic<bool> cancelled{false};
+        std::future<Reply> work;
         QTimer poll;
         poll.setInterval(25);
         QObject::connect(&poll,&QTimer::timeout,&app,[&] {
             if (published==3) return;
             const auto native=player.testDuckReceipt();
             const std::int64_t startUs=3000000+6000000*published;
-            if (!native || native->nextUs < startUs-1700000) return;
+            if (!native || native->nextUs < startUs-2500000) return;
             if (native->sealUs!=startUs || native->sequence!=published ||
                 native->nextUs>=startUs-500000) {
                 std::fprintf(stderr,"Rolling deadline/state missed: %d cursor=%lld seal=%lld\n",published,
                     static_cast<long long>(native->nextUs),static_cast<long long>(native->sealUs));
                 app.exit(43); return;
             }
-            const auto begin=static_cast<quint32>(startUs/1000000)*rate;
-            const auto end=std::min(begin+span,frames);
-            EventMapConfig monoConfig{};
-            monoConfig.channels=1;
-            StreamingAnalyser scan(monoConfig);
-            for (auto j=begin; j<end; j+=480)
-                scan.addChunk(decoded.data()+j,std::min<quint32>(480,end-j));
-            const auto result=scan.finalise(target,false);
+            if (!work.valid()) {
+                const auto scratch=dir.filePath(QStringLiteral("scan-%1.wav").arg(published));
+                work=std::async(std::launch::async,[&, scratch, startUs] {
+                    Reply reply{};
+                    const auto available=frames-static_cast<quint32>(startUs/1000000)*rate;
+                    const auto want=std::min<quint32>(span,available);
+                    if (player.dumpAudioSegmentToWav(source,startUs/1e6,want/double(rate),0,scratch,&cancelled,nullptr)) {
+                        StreamingAnalyser scan(config);
+                        if (feedDecodedDuckWav(scratch,scan,want,cancelled,reply.frames)) {
+                            reply.result=scan.finalise(target,false);
+                            reply.ok=true;
+                        }
+                    }
+                    if (QFile::exists(scratch) && !QFile::remove(scratch)) reply.ok=false;
+                    return reply;
+                });
+                return;
+            }
+            if (work.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready ||
+                native->nextUs<startUs-1700000) return;
+            const auto reply=work.get();
+            if (!reply.ok) {
+                std::fprintf(stderr,"Bounded decoder failed: slice=%d frames=%u\n",published,reply.frames);
+                app.exit(44); return;
+            }
+            decodedFrames+=reply.frames;
+            const auto& result=reply.result;
             if (result.map.events.size()!=1) {
                 std::fprintf(stderr,"Rolling slice %d returned %zu events\n",published,result.map.events.size());
                 app.exit(44); return;
             }
             const auto& e=result.map.events.front();
             const auto g=std::pow(10.0,std::min(0.0,target-e.peakDb)/20.0);
+            std::printf("BOUNDED_DUCK_SCAN frames=%u peakDb=%.3f start=%.4f end=%.4f\n",reply.frames,e.peakDb,e.startSeconds,e.endSeconds);
             if (e.startSeconds<0.95 || e.startSeconds>1.23 || e.endSeconds<1.95 ||
                 e.endSeconds>2.23 || std::abs(14000*g-4125)>125) {
                 app.exit(45); return;
@@ -905,12 +1003,17 @@ int main(int argc, char* argv[]) {
                     app.exit(50); return;
                 }
             }
-            std::printf("MPV_APP_DUCK_ROLLING_ANALYZED_PASS updates=%d frames=%u peak=%d\n",published,frames,maximum);
+            std::printf("MPV_APP_DUCK_ROLLING_ANALYZED_PASS updates=%d frames=%u peak=%d decoded_frames=%u\n",published,frames,maximum,decodedFrames);
             app.exit(0);
         });
         QTimer::singleShot(30000,&app,[&] { app.exit(51); });
         poll.start();
-        return app.exec();
+        const int status=app.exec();
+        // If a scan is active on error/deadline, ask it to stop and join it
+        // before destroying the player, test files or cancellation flag.
+        cancelled.store(true);
+        if (work.valid()) work.wait();
+        return status;
     }
 
     if (args.size() == 2 && (args.at(1) == QStringLiteral("--test-live-duck-hold") ||
