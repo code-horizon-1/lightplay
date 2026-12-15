@@ -273,7 +273,7 @@
 +
 +struct priv {
 +    FILE *lp_capture;
-+    const char *lp_capture_path;
++    char *lp_capture_path;
 +    bool paused;
 +    double last_time;
 +    float buffered;     // samples
@@ -415,7 +415,7 @@
 +    if (priv->buffered <= 0)
 +        priv->buffered = priv->latency; // emulate fixed latency
 +
-+    if (priv->lp_capture && (fwrite(data[0], 2, samples, priv->lp_capture) != samples ||
++    if (priv->lp_capture && (fwrite(data[0], 2, samples, priv->lp_capture) != (size_t)samples ||
 +                            fflush(priv->lp_capture))) {
 +        MP_ERR(ao, "Experimental capture write failed.\n");
 +        return false;
