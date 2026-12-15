@@ -384,8 +384,9 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     }
     // Only for measuring one analyser-detected event before attempting any
     // production scheduler. All expression inputs are bounded numbers.
+    const bool tableMode = property("lightplay-smoke-duck-table").toBool();
     const auto detected = property("lightplay-smoke-detected-duck-event").toList();
-    if (detected.size() == 3) {
+    if (!tableMode && detected.size() == 3) {
         const double start = detected[0].toDouble();
         const double end = detected[1].toDouble();
         const double db = detected[2].toDouble();
@@ -422,7 +423,7 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     // intervals cannot compound gains; reject the plan rather than quietly
     // composing overlapping ramps. A native table is needed before scaling.
     const auto multi = property("lightplay-smoke-native-duck-windows").toList();
-    if (multi.size() >= 2 && multi.size() <= 4 && detected.isEmpty()) {
+    if (!tableMode && multi.size() >= 2 && multi.size() <= 4 && detected.isEmpty()) {
         QStringList nativeFilters;
         double lastRelease = 0.0;
         const auto decimal = [](double v) { return QString::number(v, 'g', 16); };
@@ -442,6 +443,28 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
         }
         if (nativeFilters.size() == multi.size())
             filters.append(nativeFilters);
+    }
+    if (tableMode) {
+        QVariantList plan = multi;
+        if (plan.isEmpty() && detected.size() == 3)
+            plan.append(QVariant(detected));
+        if (!plan.isEmpty() && plan.size() <= 128) {
+            QStringList rows;
+            for (const auto& row : plan) {
+                const QVariantList v = row.toList();
+                if (v.size() != 3) break;
+                const double begin = v[0].toDouble(), end = v[1].toDouble(), db = v[2].toDouble();
+                if (!std::isfinite(begin) || !std::isfinite(end) || !std::isfinite(db) ||
+                    begin <= .020 || end <= begin || end > 60.0 || db >= 0 || db < -30) break;
+                rows << QStringLiteral("%1/%2/%3/%4/%5")
+                    .arg(qRound64(std::max(0.0,begin-.250)*1e6)).arg(qRound64((begin-.020)*1e6))
+                    .arg(qRound64(end*1e6)).arg(qRound64((end+.350)*1e6))
+                    .arg(qRound64((1.0-std::pow(10.0,db/20.0))*1e9));
+            }
+            if (rows.size() == plan.size())
+                filters << QStringLiteral("aeval=exprs=val(ch):c=same:lp_native=1:lp_table=%1")
+                    .arg(rows.join(QLatin1Char('~')));
+        }
     }
 #endif
     if (settings.eqEnabled) {
