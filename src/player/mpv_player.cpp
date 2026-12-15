@@ -19,6 +19,7 @@
 #include <algorithm>
 #ifdef LIGHTPLAY_HEADLESS_SMOKE
 #include <charconv>
+#include <cstdio>
 #endif
 #include <cmath>
 
@@ -173,7 +174,7 @@ bool MpvPlayer::initialise(qint64 wid, QString* errorOut) {
 #ifdef LIGHTPLAY_HEADLESS_SMOKE
     Q_UNUSED(wid);
     setOption("terminal", "yes");  // CTest captures diagnostic output.
-    setOption("msg-level", "all=warn");
+    setOption("msg-level", property("lightplay-smoke-duck-debug").toBool() ? "all=v" : "all=warn");
     // Only the test binary can direct playback into a temporary PCM file.
     const auto capturePath = property("lightplay-smoke-pcm-path").toString().toUtf8();
     const auto requestedRate = property("lightplay-smoke-pcm-rate").toUInt();
@@ -779,6 +780,16 @@ bool MpvPlayer::testRequestDuckRearm(quint64 epoch, double targetSeconds) {
 }
 
 bool MpvPlayer::testTryDuckResume(quint64 epoch) {
+    if (property("lightplay-smoke-duck-debug").toBool()) {
+        const auto r = testDuckReceipt();
+        std::fprintf(stderr, "DUCK_READY stage=%d epoch=%llu held=%d paused=%d muted=%d seeking=%d pos=%.3f seq=%lld cursor=%lld seal=%lld\n",
+            testSeekBarrier_, static_cast<unsigned long long>(testDuckEpoch_),
+            testDuckHeld_ ? 1 : 0, isPaused() ? 1 : 0, isMuted() ? 1 : 0,
+            propertyFlag("seeking", true) ? 1 : 0, positionSeconds(),
+            r ? static_cast<long long>(r->sequence) : -1LL,
+            r ? static_cast<long long>(r->nextUs) : -1LL,
+            r ? static_cast<long long>(r->sealUs) : -1LL);
+    }
     if (epoch != testDuckEpoch_ || !testDuckHeld_ || testSeekBarrier_ != 3 ||
         !isPaused() || !isMuted() || propertyFlag("seeking", true) ||
         std::abs(positionSeconds() - testSeekTarget_) > 0.12) return false;
