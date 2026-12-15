@@ -781,6 +781,58 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
+    if (args.size() == 2 && args.at(1) == QStringLiteral("--test-live-duck-hold")) {
+        QTemporaryDir dir;
+        const auto input = dir.filePath(QStringLiteral("hold-input.wav"));
+        if (!dir.isValid() || !writeFixture(input, true, true)) return 21;
+        lightplay::player::MpvPlayer player;
+        player.setProperty("lightplay-smoke-live-duck", true);
+        QString error;
+        if (!player.initialise(0, &error)) {
+            std::fprintf(stderr, "%s\n", qPrintable(error));
+            return 22;
+        }
+        player.applyAudioSettings({});
+        if (!player.openFile(input)) return 23;
+        const auto epoch = player.testDuckEpoch();
+        QTimer poll;
+        poll.setInterval(25);
+        QObject::connect(&poll, &QTimer::timeout, &app, [&] {
+            const auto initial = player.testDuckReceipt();
+            if (!initial || initial->nextUs == 0) return;
+            poll.stop();
+            if (initial->sequence != 0 || initial->sealUs != 3000000 ||
+                !player.testPublishDuck(epoch, 1, 8000000,
+                                        QStringLiteral("3100000/3400000/3700000/4000000/500000000"))) {
+                std::fprintf(stderr, "Native publication failed before hold\n");
+                app.exit(24);
+                return;
+            }
+            player.seekSeconds(0.50);
+            if (player.testDuckEpoch() == epoch || !player.isPaused() || !player.isMuted() ||
+                player.testPublishDuck(epoch, 2, 9000000, QStringLiteral("-"))) {
+                app.exit(25);
+                return;
+            }
+            player.play();
+            player.togglePause();
+            player.setMuted(false);
+            if (!player.isPaused() || !player.isMuted()) {
+                app.exit(26);
+                return;
+            }
+            player.stop();
+            std::puts("MPV_APP_DUCK_HOLD_PASS native_readback=1 publication=1 seek_held=1 stale_rejected=1 reactivation_blocked=1");
+            app.exit(0);
+        });
+        QTimer::singleShot(6000, &app, [&] {
+            std::fputs("Controller never saw native decoded cursor\n", stderr);
+            app.exit(27);
+        });
+        poll.start();
+        return app.exec();
+    }
+
     if (args.size() == 4 && args.at(1) == QStringLiteral("--capture-duck-startup")) {
         const auto mode = args.at(2);
         if ((mode != QStringLiteral("off") && mode != QStringLiteral("whole") &&
