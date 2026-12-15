@@ -437,7 +437,7 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
     // production scheduler. All expression inputs are bounded numbers.
     if (property("lightplay-smoke-live-duck").toBool())
         filters << (testSeekBarrier_ > 0
-            ? QStringLiteral("aeval@lp=val(ch):c=same:lp_native=1:lp_table=200000/350000/1800000/2300000/500000000:lp_until=8000000")
+            ? QStringLiteral("aeval@lp=val(ch):c=same:lp_native=1:lp_table=%1:lp_until=8000000").arg(testSeekRows_)
             : QStringLiteral("aeval@lp=val(ch):c=same:lp_native=1:lp_table=-:lp_until=3000000"));
     const bool tableMode = property("lightplay-smoke-duck-table").toBool();
     const auto detected = property("lightplay-smoke-detected-duck-event").toList();
@@ -769,13 +769,18 @@ std::optional<experimental::DuckReceipt> MpvPlayer::testDuckReceipt() const {
     return experimental::DuckReceipt{val[0], val[1], val[2]};
 }
 
-bool MpvPlayer::testRequestDuckRearm(quint64 epoch, double targetSeconds) {
+bool MpvPlayer::testRequestDuckRearm(quint64 epoch, double targetSeconds, const QString& rows) {
     if (epoch != testDuckEpoch_ || !testDuckHeld_ || testSeekBarrier_ != 0 ||
         !isPaused() || !isMuted() || !std::isfinite(targetSeconds) ||
         targetSeconds < 0.2 || targetSeconds > 0.8) return false;
+    if (rows.size() > 8192 || std::any_of(rows.begin(), rows.end(), [](QChar ch) {
+        return (ch < QLatin1Char('0') || ch > QLatin1Char('9')) &&
+               ch != QLatin1Char('/') && ch != QLatin1Char('~');
+    })) return false;
     pollEvents(); // Consume events from the original timeline before arming.
     testSeekBarrier_ = 1;
     testSeekTarget_ = targetSeconds;
+    testSeekRows_ = rows.isEmpty() ? QStringLiteral("200000/350000/1800000/2300000/500000000") : rows;
     applyAudioSettings(audioSettings_); // New wrapper label and pre-sealed plan.
     const QByteArray value = QByteArray::number(targetSeconds, 'f', 3);
     const char* args[] = {"seek", value.constData(), "absolute+exact", nullptr};
