@@ -418,6 +418,31 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
             }
         }
     }
+    // Test-only reuse of the verified one-window DLL. Disjoint active
+    // intervals cannot compound gains; reject the plan rather than quietly
+    // composing overlapping ramps. A native table is needed before scaling.
+    const auto multi = property("lightplay-smoke-native-duck-windows").toList();
+    if (multi.size() >= 2 && multi.size() <= 4 && detected.isEmpty()) {
+        QStringList nativeFilters;
+        double lastRelease = 0.0;
+        const auto decimal = [](double v) { return QString::number(v, 'g', 16); };
+        for (const QVariant& item : multi) {
+            const auto v = item.toList();
+            if (v.size() != 3) break;
+            const double start = v[0].toDouble(), end = v[1].toDouble(), db = v[2].toDouble();
+            const double attackStart = std::max(0.0, start - 0.250);
+            if (!std::isfinite(start) || !std::isfinite(end) || !std::isfinite(db) ||
+                start <= 0.020 || end <= start || end > 60.0 ||
+                db >= 0.0 || db < -30.0 || attackStart < lastRelease) break;
+            lastRelease = end + 0.350;
+            nativeFilters << QStringLiteral("aeval=exprs=val(ch):c=same:lp_native=1:"
+                                           "lp_start=%1:lp_attack=%2:lp_hold=%3:lp_end=%4:lp_depth=%5")
+                .arg(decimal(attackStart), decimal(start - 0.020), decimal(end),
+                     decimal(lastRelease), decimal(1.0-std::pow(10.0, db/20.0)));
+        }
+        if (nativeFilters.size() == multi.size())
+            filters.append(nativeFilters);
+    }
 #endif
     if (settings.eqEnabled) {
         static constexpr int kBandFreqs[10] = {31, 63, 125, 250, 500,
