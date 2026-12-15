@@ -817,19 +817,19 @@ bool feedDecodedDuckWav(const QString& path, lightplay::analysis::StreamingAnaly
                 if (fmt.mid(26,14) != QByteArray(kWaveTail,14)) return false;
                 tag = qFromLittleEndian<quint16>(fmt.constData()+24);
             }
-            if (channels != 2 || rate != 48000 || align != bits/4 ||
+            if (channels != 1 || rate != 48000 || align != bits/8 ||
                 !((tag == 1 && bits == 16) || (tag == 3 && bits == 32))) return false;
         } else if (chunk.startsWith("data")) {
             if (tag == 0 || align == 0 || size % align != 0) return false;
             frameCount = static_cast<quint32>(size / align);
             if (frameCount + 4096 < requestedFrames || frameCount > requestedFrames + 4096) return false;
-            std::array<float,960> pcm{};
+            std::array<float,480> pcm{};
             for (quint32 i=0; i<frameCount; i+=480) {
                 if (cancelled.load()) return false;
                 const auto n = std::min<quint32>(480,frameCount-i);
                 const auto raw = wav.read(n*align);
                 if (raw.size() != n*align) return false;
-                for (quint32 j=0; j<n*2; ++j) {
+                for (quint32 j=0; j<n; ++j) {
                     if (tag == 1) {
                         pcm[j] = qFromLittleEndian<qint16>(raw.constData()+j*2)/32768.0F;
                     } else {
@@ -892,7 +892,7 @@ int main(int argc, char* argv[]) {
         int published=0;
         quint32 decodedFrames=0;
         EventMapConfig config{};
-        config.channels=2;
+        config.channels=1;
         using ScanResult = decltype(std::declval<StreamingAnalyser&>().finalise(-18.0,false));
         struct Reply { bool ok{}; quint32 frames{}; ScanResult result; };
         std::atomic<bool> cancelled{false};
@@ -916,7 +916,7 @@ int main(int argc, char* argv[]) {
                     Reply reply{};
                     const auto available=frames-static_cast<quint32>(startUs/1000000)*rate;
                     const auto want=std::min<quint32>(span,available);
-                    if (player.dumpAudioSegmentToWav(source,startUs/1e6,want/double(rate),0,scratch,&cancelled,nullptr)) {
+                    if (player.dumpAudioSegmentToWav(source,startUs/1e6,want/double(rate),0,scratch,&cancelled,nullptr,true)) {
                         StreamingAnalyser scan(config);
                         if (feedDecodedDuckWav(scratch,scan,want,cancelled,reply.frames)) {
                             reply.result=scan.finalise(target,false);
@@ -944,7 +944,8 @@ int main(int argc, char* argv[]) {
             const auto& e=result.map.events.front();
             const auto g=std::pow(10.0,std::min(0.0,target-e.peakDb)/20.0);
             std::printf("BOUNDED_DUCK_SCAN frames=%u peakDb=%.3f start=%.4f end=%.4f\n",reply.frames,e.peakDb,e.startSeconds,e.endSeconds);
-            if (e.startSeconds<0.95 || e.startSeconds>1.23 || e.endSeconds<1.95 ||
+            if (std::abs(e.peakDb-20*std::log10(14000.0/32768.0))>0.1 ||
+                e.startSeconds<0.95 || e.startSeconds>1.23 || e.endSeconds<1.95 ||
                 e.endSeconds>2.23 || std::abs(14000*g-4125)>125) {
                 app.exit(45); return;
             }

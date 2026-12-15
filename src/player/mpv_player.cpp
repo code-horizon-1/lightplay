@@ -1039,7 +1039,7 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
                                       double lengthSeconds, int audioTrackId,
                                       const QString& wavPath,
                                       const std::atomic<bool>* cancelFlag,
-                                      QString* errorOut) {
+                                      QString* errorOut, bool preserveSourceLayout) {
 #ifdef LIGHTPLAY_WITH_LIBMPV
     if (fnCreate == nullptr) {
         if (errorOut != nullptr) {
@@ -1072,7 +1072,9 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
     // playback keeps the original layout. Peak detection on the
     // downmix is conservative for dialogue-centred screams, and the
     // in-chain ceiling limiter remains the final guarantee.
-    setOpt("audio-channels", "stereo");
+    // PCM sink can retain the source layout; a mono-to-stereo remix changes
+    // per-channel peak levels and is unsuitable for a source-peak planner.
+    setOpt("audio-channels", preserveSourceLayout ? "auto" : "stereo");
     setOpt("audio-samplerate", "48000");
     setOpt("sub", "no");
     setOpt("osc", "no");
@@ -1129,6 +1131,7 @@ bool MpvPlayer::dumpAudioSegmentToWav(const QString& path, double startSeconds,
     Q_UNUSED(audioTrackId);
     Q_UNUSED(wavPath);
     Q_UNUSED(cancelFlag);
+    Q_UNUSED(preserveSourceLayout);
     if (errorOut != nullptr) {
         *errorOut = tr("This build was compiled without libmpv support.");
     }
