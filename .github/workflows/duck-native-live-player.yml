@@ -1,0 +1,62 @@
+name: Experimental libmpv live duck table
+on:
+  push:
+    branches: [dot/experiment-duck-live-player]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-duck-live-player-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/dot/experiment-duck-live-player'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    container:
+      image: ghcr.io/archlinux/archlinux@sha256:13006b6b7f073415d6e4bb044a4db72205ef2fc9f3fa260699498b71ab19868a
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install upstream build prerequisites
+        run: |
+          printf '[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm
+          pacman -S --noconfirm --needed git ninja cmake meson clang lld libc++ unzip ragel yasm nasm gperf rst2pdf lib32-gcc-libs lib32-glib2 python-cairo curl wget mimalloc ccache python-pip 7zip shaderc sudo
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build patched LGPL libmpv from source
+        run: bash tools/experiments/build-native-duck-live-player.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-only-lgpl-mpv-duck-live
+          path: experimental-mpv/
+          retention-days: 3
+          if-no-files-found: error
+  windows:
+    name: Windows live handoff through libmpv
+    needs: candidate
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: test-only-lgpl-mpv-duck-live
+          path: mpv-dev
+      - name: Verify candidate DLL
+        shell: pwsh
+        run: |
+          $expected = ((Get-Content mpv-dev/SHA256SUMS.txt -Raw) -split '\s+')[0]
+          $actual = (Get-FileHash mpv-dev/libmpv-2.dll -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw 'Candidate libmpv checksum mismatch' }
+          Get-Content mpv-dev/source-revisions.txt
+      - name: Verify staged PCM and the independent ceiling through libmpv
+        shell: pwsh
+        run: python tools/experiments/native-duck/test-live-player.py mpv-dev/libmpv-2.dll
