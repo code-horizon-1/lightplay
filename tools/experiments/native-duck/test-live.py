@@ -54,9 +54,15 @@ with tempfile.TemporaryDirectory() as name:
         log = r.stderr.decode(errors='replace')
         if (r.returncode == 0) != expected_pass:
             raise AssertionError(log[-10000:])
-        expected_replies = ['Success' if ok else 'Invalid argument' for ok in expected_commands]
-        if re.findall(r'Command reply for command #\d+: ret:([^\r\n]+?) res:', log) != expected_replies:
-            raise AssertionError(log[-10000:])
+        # Pinned libavutil emits the numeric fallback when strerror_r is
+        # unavailable (UCRT). Keep 0 and -EINVAL distinct from every other
+        # result, and check each reply in sequence.
+        replies = re.findall(r'Command reply for command #\d+: ret:([^\r\n]+?) res:', log)
+        statuses = {'Success': 0, 'Error number 0 occurred': 0,
+                    'Invalid argument': -22, 'Error number -22 occurred': -22}
+        actual = [statuses.get(reply) for reply in replies]
+        if actual != [0 if ok else -22 for ok in expected_commands]:
+            raise AssertionError(f'Unexpected replies: {replies!r}; expected {expected_commands!r}')
         return r.stdout, log
 
     cmdfile = p/'commands.txt'
