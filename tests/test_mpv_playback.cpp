@@ -1,5 +1,6 @@
 #include "player/mpv_player.hpp"
 #include "player/scan_wav.hpp"
+#include "player/sealed_duck_plan.hpp"
 #include "lightplay/analysis/event_map.hpp"
 #include "lightplay/analysis/realtime.hpp"
 #include "../tools/experiments/duck-policy.hpp"
@@ -867,7 +868,7 @@ int main(int argc, char* argv[]) {
                 qPrintable(id),fed,maxSampleDelta,reading.begin,reading.end,reading.peak,target-reading.peak);
             return reading;
         };
-        Reading reference{}, overlap{};
+        Reading reference{}, overlap{}, seamFirst{}, seamSecond{};
         auto task=std::async(std::launch::async,[&]() -> int {
             // The earlier run showed the pinned decoder's left/context
             // end excludes one sample. Verify every returned sample against
@@ -876,7 +877,11 @@ int main(int argc, char* argv[]) {
             const auto left=analyse(0,6,287999,QStringLiteral("left"));
             const auto right=analyse(6,6,288000,QStringLiteral("right"));
             const auto context=analyse(5.5,1.5,71999,QStringLiteral("context"));
-            if (!whole || !left || !right || !context) return 93;
+            const auto firstBatch=analyse(2,5,239999,QStringLiteral("first_batch"));
+            const auto secondBatch=analyse(5,7,336000,QStringLiteral("second_batch"));
+            if (!whole || !left || !right || !context || !firstBatch || !secondBatch) return 93;
+            seamFirst=*firstBatch;
+            seamSecond=*secondBatch;
             const auto correctionGap=whole->peak-left->peak;
             if (std::abs(whole->begin-5.950)>.021 || std::abs(whole->end-6.280)>.021 ||
                 std::abs(correctionGap-4.647)>.15 || std::abs(right->peak-whole->peak)>.1 ||
@@ -929,6 +934,22 @@ int main(int argc, char* argv[]) {
         const auto rolling=ramp(overlap);
         const auto row=rolling.wire();
         if (rolling.start>=6000000 || rolling.end<=6000000 || row!=golden.wire()) return 96;
+        namespace plan = lightplay::player::duck;
+        const auto asEvent=[&](const Reading& r) {
+            return plan::Event{qRound64(r.begin*1e6),qRound64(r.end*1e6),ramp(r).depth};
+        };
+        const std::array event1{asEvent(seamFirst)};
+        const std::array event2{asEvent(seamSecond)};
+        const std::array openEvent{plan::Event{5950000,6050000,event1.front().depthPpb}};
+        const auto provisional=plan::planSealedWindow(
+            1360000,3000000,6000000,2000000,6250000,false,openEvent,{});
+        const auto hold=plan::planSealedWindow(
+            4800000,5800000,6100000,5000000,6400000,false,openEvent,{});
+        if (!provisional.publish || provisional.seal!=5700000 || provisional.count!=0 ||
+            hold.publish || hold.seal!=5800000) return 102;
+        std::printf("BOUNDARY_POLICY_DEFER safe_prefix=%lld held_seal=%lld\n",
+            static_cast<long long>(provisional.seal),static_cast<long long>(hold.seal));
+        plan::Decision committed{3000000};
         const auto capture=dir.filePath(QStringLiteral("seam.pcm"));
         lightplay::player::MpvPlayer playback;
         playback.setProperty("lightplay-smoke-live-duck",true);
@@ -946,13 +967,36 @@ int main(int argc, char* argv[]) {
             if (publishes==2) return;
             const auto receipt=playback.testDuckReceipt();
             const qint64 oldSeal=publishes==0 ? 3000000 : 6000000;
-            const qint64 newSeal=publishes==0 ? 6000000 : 13300000;
+            const qint64 newSeal=publishes==0 ? 6000000 : 12000000;
             if (!receipt || receipt->nextUs<oldSeal-1700000) return;
-            if (receipt->sealUs!=oldSeal || receipt->sequence!=publishes ||
+            const auto prior=std::span(committed.rows.data(),committed.count);
+            const auto planned=plan::planSealedWindow(
+                receipt->nextUs,oldSeal,newSeal,publishes==0 ? 2000000 : 5000000,
+                publishes==0 ? 6999979 : 12000000,publishes==1,
+                publishes==0 ? std::span<const plan::Event>(event1)
+                             : std::span<const plan::Event>(event2),prior);
+            if (!planned.publish || planned.seal!=newSeal || planned.count!=1) {
+                std::fprintf(stderr,"BOUNDARY_POLICY_FAIL seq=%d seal=%lld count=%zu\n",
+                             publishes+1,static_cast<long long>(planned.seal),planned.count);
+                app.exit(103); return;
+            }
+            const auto& r=planned.rows[0];
+            const auto wire=Ramp{r.begin,r.attack,r.hold,r.end,r.depthPpb}.wire();
+            if (publishes==1) {
+                auto changed=event2;
+                ++changed[0].depthPpb;
+                if (plan::planSealedWindow(receipt->nextUs,oldSeal,newSeal,5000000,12000000,
+                                           true,changed,prior).publish) {
+                    app.exit(104); return;
+                }
+                std::printf("BOUNDARY_POLICY_REVISED_ROW_REJECTED\n");
+            }
+            if (wire!=row || receipt->sealUs!=oldSeal || receipt->sequence!=publishes ||
                 receipt->nextUs>=oldSeal-500000 ||
-                !playback.testPublishDuck(generation,publishes+1,newSeal,row)) {
+                !playback.testPublishDuck(generation,publishes+1,planned.seal,wire)) {
                 app.exit(98); return;
             }
+            committed=planned;
             ++publishes;
             std::printf("BOUNDARY_PCM_COMMIT seq=%d cursor=%lld seal=%lld row=%s\n",
                 publishes,static_cast<long long>(receipt->nextUs),
