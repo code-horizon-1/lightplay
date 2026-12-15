@@ -862,8 +862,18 @@ int main(int argc, char* argv[]) {
                 published,static_cast<long long>(native->nextUs), static_cast<long long>(startUs),
                 startUs/1e6+e.startSeconds,startUs/1e6+e.endSeconds);
         });
+        QTimer drainPoll;
+        drainPoll.setInterval(25);
+        int drainChecks=0;
         QObject::connect(&player,&lightplay::player::MpvPlayer::playbackFinished,&app,[&] {
             poll.stop();
+            drainPoll.start();
+        });
+        QObject::connect(&drainPoll,&QTimer::timeout,&app,[&] {
+            // The playback-finished event can precede the timed sink's final writes.
+            // Allow those writes, but still require exactly the expected byte count.
+            if (++drainChecks < 40 && QFileInfo(capture).size() < static_cast<qint64>(frames)*2) return;
+            drainPoll.stop();
             QFile f(capture);
             if (published!=3 || player.testDuckEpoch()!=generation || !f.open(QIODevice::ReadOnly)) {
                 app.exit(47); return;
