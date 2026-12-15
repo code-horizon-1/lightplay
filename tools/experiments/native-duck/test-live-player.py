@@ -1,4 +1,4 @@
-"""Test-only mpv API smoke with a bounded staged, in-memory WAV stream.
+"""Test-only mpv API smoke with a bounded staged, in-memory PCM stream.
 
 A custom stream gives deterministic headroom without sleeping until time-pos
 or relying on the PCM driver's wall clock (driver runs untimed). A publication
@@ -43,9 +43,7 @@ def make_fixture():
         amp = 1400 if i < RATE//2 or i >= int(6.5*RATE) else 30200
         x.extend(struct.pack('<hh', round(amp*math.sin(2*math.pi*(701*i/RATE+.21))),
                              round(amp*math.sin(2*math.pi*(877*i/RATE+.33)))))
-    header = struct.pack('<4sI4s4sIHHIIHH4sI', b'RIFF', 36+len(x), b'WAVE',
-                         b'fmt ', 16, 1, 2, RATE, RATE*4, 4, 16, b'data', len(x))
-    return bytes(header+x)
+    return bytes(x)
 
 P = c.c_void_p
 I64 = c.c_int64
@@ -92,7 +90,7 @@ def play(lib, target, source, live, ceiling):
     handle = lib.mpv_create()
     assert handle
     cv = threading.Condition()
-    cap = 44 + RATE*4*2 if live else len(source)
+    cap = RATE*4*2 if live else len(source)
     cursor = 0
     was_cancelled = False
     blocked_at = 0
@@ -159,7 +157,7 @@ def play(lib, target, source, live, ceiling):
     def give_until(frame):
         nonlocal cap
         with cv:
-            cap = 44 + frame*4
+            cap = frame*4
             cv.notify_all()
 
     def await_phase(min_frames, max_frames):
@@ -191,7 +189,8 @@ def play(lib, target, source, live, ceiling):
                'ao-pcm-file':str(target),'ao-pcm-waveheader':'no','audio-format':'s16',
                'audio-samplerate':str(RATE),'audio-channels':'stereo','volume':'100',
                'keep-open':'no','cache':'no','demuxer-thread':'yes',
-               'demuxer':'lavf','demuxer-lavf-format':'wav'}
+               'demuxer':'+rawaudio','demuxer-rawaudio-channels':'stereo',
+               'demuxer-rawaudio-rate':str(RATE),'demuxer-rawaudio-format':'s16le'}
         graph = 'aeval@lp=val(ch):c=same:lp_native=1:lp_table=' + wire((A,) if live else RAMP)
         if live:
             graph += ':lp_until=' + str(FIRST_SEAL)
@@ -199,15 +198,15 @@ def play(lib, target, source, live, ceiling):
         for k,v in opt.items():
             check(lib.mpv_set_option_string(handle,k.encode(),v.encode()), k)
         check(lib.mpv_initialize(handle), 'initialize')
-        check(lib.mpv_request_log_messages(handle,b'info'), 'logs')
+        check(lib.mpv_request_log_messages(handle,b'verbose'), 'logs')
         check(lib.mpv_stream_cb_add_ro(handle,b'lptimeline',None,open_cb), 'custom stream')
         check(command('loadfile','lptimeline://fixture'), 'loadfile')
         if live:
             await_phase(RATE//2, RATE*2)
             publish(1, SECOND_SEAL, (PAST,A,B), False)
             publish(1, SECOND_SEAL, (A,B), True)
-            give_until(RATE*43//10)
-            await_phase(RATE*29//10, RATE*43//10)
+            give_until(RATE*17//4)
+            await_phase(RATE*29//10, RATE*17//4)
             publish(1, FINAL_SEAL, (A,B,C), False)
             publish(2, FINAL_SEAL, (A,C), False)
             publish(2, FINAL_SEAL, (A,B[:4]+(800000000,),C), False)
@@ -267,14 +266,14 @@ def main():
         fixed, _ = run('fixed.pcm',False,False)
         live, checkpoints = run('live.pcm',True,False)
         assert live == fixed, 'Live engine PCM differs from an immutable full table'
-        x = struct.iter_unpack('<hh',fixture[44:])
+        x = struct.iter_unpack('<hh',fixture)
         y = struct.iter_unpack('<hh',live)
         error = 0
         for index,(original,actual) in enumerate(zip(x,y)):
             g = min(gain(index*1e6/RATE,row) for row in RAMP)
             error = max(error, *(abs(round(s*g)-a) for s,a in zip(original,actual)))
         assert error <= 1, error
-        assert live[:RATE*2] == fixture[44:44+RATE*2]
+        assert live[:RATE*2] == fixture[:RATE*2]
         assert live[-RATE*2:] == fixture[-RATE*2:]
         fixed_limited, _ = run('fixed-limited.pcm',False,True)
         live_limited, limited_checkpoints = run('live-limited.pcm',True,True)
