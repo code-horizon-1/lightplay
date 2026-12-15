@@ -793,6 +793,12 @@ int main(int argc, char* argv[]) {
         using namespace lightplay::analysis;
         constexpr quint32 rate=48000, frames=rate*12;
         constexpr double target=-18.0;
+        const auto fixtureSample=[](quint32 i) {
+            const double time=static_cast<double>(i)/rate;
+            const double amplitude=i>=285600 && i<288000 ? 8200.0 :
+                                   i>=288000 && i<301440 ? 14000.0 : 500.0;
+            return static_cast<qint16>(std::lround(amplitude*std::sin(6.283185307179586*701.0*time)));
+        };
         QTemporaryDir dir;
         if (!dir.isValid()) return 91;
         const auto source=dir.filePath(QStringLiteral("boundary.wav"));
@@ -806,12 +812,7 @@ int main(int argc, char* argv[]) {
             out << quint32{16} << quint16{1} << quint16{1} << rate
                 << quint32{rate*2} << quint16{2} << quint16{16};
             out.writeRawData("data",4); out << quint32{frames*2};
-            for (quint32 i=0; i<frames; ++i) {
-                const double time=static_cast<double>(i)/rate;
-                const double amplitude=i>=285600 && i<288000 ? 8200.0 :
-                                       i>=288000 && i<301440 ? 14000.0 : 500.0;
-                out << static_cast<qint16>(std::lround(amplitude*std::sin(6.283185307179586*701.0*time)));
-            }
+            for (quint32 i=0; i<frames; ++i) out << fixtureSample(i);
             if (!f.flush() || out.status()!=QDataStream::Ok) return 91;
         }
         // Analyse the signal itself. The independent output ceiling must not
@@ -821,7 +822,7 @@ int main(int argc, char* argv[]) {
         if (!player.initialise(0)) return 92;
         struct Reading { double begin{}, end{}, peak{}; };
         std::atomic<bool> stop{false};
-        const auto analyse=[&](double from, double length, const QString& id) -> std::optional<Reading> {
+        const auto analyse=[&](double from, double length, quint32 fixtureCount, const QString& id) -> std::optional<Reading> {
             const auto scratch=dir.filePath(id+QStringLiteral(".wav"));
             if (!player.dumpAudioSegmentToWav(source,from,length,0,scratch,&stop,nullptr,true))
                 return std::nullopt;
@@ -829,16 +830,28 @@ int main(int argc, char* argv[]) {
             config.channels=1;
             StreamingAnalyser detector(config);
             const auto expected=static_cast<quint32>(std::llround(length*rate));
+            const auto first=static_cast<quint32>(std::llround(from*rate));
             quint32 fed=0;
+            int maxSampleDelta=0;
             QFile wav(scratch);
             if (!wav.open(QIODevice::ReadOnly) ||
                 !lightplay::player::feedScanWav(wav,1,expected,stop,
                     [&](const float* pcm,std::size_t n) {
+                        for (std::size_t j=0; j<n; ++j) {
+                            const auto absolute=first+fed+static_cast<quint32>(j);
+                            const int got=static_cast<int>(std::lround(pcm[j]*32768.F));
+                            if (absolute>=frames) {
+                                maxSampleDelta=65536;
+                            } else {
+                                maxSampleDelta=std::max(maxSampleDelta,
+                                    std::abs(got-static_cast<int>(fixtureSample(absolute))));
+                            }
+                        }
                         fed+=static_cast<quint32>(n);
                         detector.addChunk(pcm,n);
-                    }) || fed!=expected) {
-                std::fprintf(stderr,"BOUNDARY_DECODE_FAIL id=%s expected=%u got=%u\n",
-                             qPrintable(id),expected,fed);
+                    }) || fed!=fixtureCount || maxSampleDelta>1) {
+                std::fprintf(stderr,"BOUNDARY_DECODE_FAIL id=%s fixture_count=%u got=%u max_sample_delta=%d\n",
+                             qPrintable(id),fixtureCount,fed,maxSampleDelta);
                 return std::nullopt;
             }
             wav.close();
@@ -850,15 +863,18 @@ int main(int argc, char* argv[]) {
             }
             const auto& event=result.map.events.front();
             const Reading reading{from+event.startSeconds, from+event.endSeconds,event.peakDb};
-            std::printf("BOUNDARY_PLAN id=%s frames=%u start=%.4f end=%.4f peak=%.3f correction=%.3f\n",
-                qPrintable(id),fed,reading.begin,reading.end,reading.peak,target-reading.peak);
+            std::printf("BOUNDARY_PLAN id=%s frames=%u sample_delta=%d start=%.4f end=%.4f peak=%.3f correction=%.3f\n",
+                qPrintable(id),fed,maxSampleDelta,reading.begin,reading.end,reading.peak,target-reading.peak);
             return reading;
         };
         auto task=std::async(std::launch::async,[&]() -> int {
-            const auto whole=analyse(0,12,QStringLiteral("whole"));
-            const auto left=analyse(0,6,QStringLiteral("left"));
-            const auto right=analyse(6,6,QStringLiteral("right"));
-            const auto context=analyse(5.5,1.5,QStringLiteral("context"));
+            // The earlier run showed the pinned decoder's left/context
+            // end excludes one sample. Verify every returned sample against
+            // its absolute source index so an offset cannot pass as closure.
+            const auto whole=analyse(0,12,576000,QStringLiteral("whole"));
+            const auto left=analyse(0,6,287999,QStringLiteral("left"));
+            const auto right=analyse(6,6,288000,QStringLiteral("right"));
+            const auto context=analyse(5.5,1.5,71999,QStringLiteral("context"));
             if (!whole || !left || !right || !context) return 93;
             const auto correctionGap=whole->peak-left->peak;
             if (std::abs(whole->begin-5.950)>.021 || std::abs(whole->end-6.280)>.021 ||
