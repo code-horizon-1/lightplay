@@ -782,6 +782,125 @@ int captureDuckStartup(QCoreApplication& app, const QString& mode, const QString
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
+    if (args.size() == 2 && args.at(1) == QStringLiteral("--test-live-duck-rolling-analyzed")) {
+        using namespace lightplay::analysis;
+        constexpr quint32 rate=48000, frames=rate*20, span=rate*6;
+        constexpr double target=-18.0;
+        QTemporaryDir dir;
+        const auto source=dir.filePath(QStringLiteral("rolling.wav"));
+        const auto capture=dir.filePath(QStringLiteral("rolling.pcm"));
+        std::vector<float> decoded;
+        decoded.reserve(frames);
+        if (!dir.isValid()) return 41;
+        {
+            QFile f(source);
+            if (!f.open(QIODevice::WriteOnly)) return 41;
+            QDataStream out(&f);
+            out.setByteOrder(QDataStream::LittleEndian);
+            out.writeRawData("RIFF",4); out << quint32{36+frames*2};
+            out.writeRawData("WAVEfmt ",8);
+            out << quint32{16} << quint16{1} << quint16{1} << rate << quint32{rate*2} << quint16{2} << quint16{16};
+            out.writeRawData("data",4); out << quint32{frames*2};
+            for (quint32 i=0; i<frames; ++i) {
+                const double t=static_cast<double>(i)/rate;
+                const bool loud=(t>=4.1 && t<5.1)||(t>=10.1 && t<11.1)||(t>=16.1 && t<17.1);
+                const auto v=static_cast<qint16>(std::lround((loud ? 14000.0 : 500.0) *
+                    std::sin(6.283185307179586*701.0*t)));
+                out << v;
+                decoded.push_back(v/32768.0F);
+            }
+            if (!f.flush() || out.status()!=QDataStream::Ok) return 41;
+        }
+        lightplay::player::MpvPlayer player;
+        player.setProperty("lightplay-smoke-live-duck",true);
+        player.setProperty("lightplay-smoke-timed-pcm",capture);
+        if (!player.initialise(0)) return 42;
+        player.applyAudioSettings({});
+        if (!player.openFile(source)) return 42;
+        const auto generation=player.testDuckEpoch();
+        int published=0;
+        QTimer poll;
+        poll.setInterval(25);
+        QObject::connect(&poll,&QTimer::timeout,&app,[&] {
+            if (published==3) return;
+            const auto native=player.testDuckReceipt();
+            const std::int64_t startUs=3000000+6000000*published;
+            if (!native || native->nextUs < startUs-1700000) return;
+            if (native->sealUs!=startUs || native->sequence!=published ||
+                native->nextUs>=startUs-500000) {
+                std::fprintf(stderr,"Rolling deadline/state missed: %d cursor=%lld seal=%lld\n",published,
+                    static_cast<long long>(native->nextUs),static_cast<long long>(native->sealUs));
+                app.exit(43); return;
+            }
+            const auto begin=static_cast<quint32>(startUs/1000000)*rate;
+            const auto end=std::min(begin+span,frames);
+            StreamingAnalyser scan(EventMapConfig{});
+            for (auto j=begin; j<end; j+=480)
+                scan.addChunk(decoded.data()+j,std::min<quint32>(480,end-j));
+            const auto result=scan.finalise(target,false);
+            if (result.map.events.size()!=1) {
+                std::fprintf(stderr,"Rolling slice %d returned %zu events\n",published,result.map.events.size());
+                app.exit(44); return;
+            }
+            const auto& e=result.map.events.front();
+            const auto g=std::pow(10.0,std::min(0.0,target-e.peakDb)/20.0);
+            if (e.startSeconds<0.95 || e.startSeconds>1.23 || e.endSeconds<1.95 ||
+                e.endSeconds>2.23 || std::abs(14000*g-4125)>125) {
+                app.exit(45); return;
+            }
+            const auto rows=QStringLiteral("%1/%2/%3/%4/%5")
+                .arg(startUs+qRound64((e.startSeconds-.250)*1e6))
+                .arg(startUs+qRound64((e.startSeconds-.020)*1e6))
+                .arg(startUs+qRound64(e.endSeconds*1e6))
+                .arg(startUs+qRound64((e.endSeconds+.350)*1e6))
+                .arg(qRound64((1-g)*1e9));
+            if (!player.testPublishDuck(generation,published+1,startUs+6000000,rows)) {
+                app.exit(46); return;
+            }
+            ++published;
+            std::printf("ROLLING_ANALYZED_UPDATE seq=%d cursor=%lld prior_seal=%lld event=%.3f..%.3f\n",
+                published,static_cast<long long>(native->nextUs), static_cast<long long>(startUs),
+                startUs/1e6+e.startSeconds,startUs/1e6+e.endSeconds);
+        });
+        QObject::connect(&player,&lightplay::player::MpvPlayer::playbackFinished,&app,[&] {
+            poll.stop();
+            QFile f(capture);
+            if (published!=3 || player.testDuckEpoch()!=generation || !f.open(QIODevice::ReadOnly)) {
+                app.exit(47); return;
+            }
+            const auto raw=f.readAll();
+            if (raw.size()!=static_cast<qsizetype>(frames)*2) {
+                std::fprintf(stderr,"Rolling PCM length %lld != %lld\n",
+                    static_cast<long long>(raw.size()),static_cast<long long>(frames)*2);
+                app.exit(48); return;
+            }
+            auto peak=[&](double a,double b) {
+                int p=0;
+                for (int i=static_cast<int>(a*rate); i<static_cast<int>(b*rate); ++i) {
+                    const int u=static_cast<unsigned char>(raw.at(i*2))+
+                        256*static_cast<unsigned char>(raw.at(i*2+1));
+                    p=std::max(p,std::abs(u>=32768 ? u-65536:u));
+                }
+                return p;
+            };
+            const int maximum=peak(0,20);
+            if (maximum>8232) { app.exit(49); return; }
+            for (int j=0;j<3;++j) {
+                const double t=4.1+6*j;
+                const int onset=peak(t,t+.02), sustained=peak(t+.1,t+.7), quiet=peak(t+2,t+2.4);
+                std::printf("ROLLING_ANALYZED_PCM segment=%d onset=%d sustained=%d quiet=%d\n",j+1,onset,sustained,quiet);
+                if (std::abs(onset-4125)>125 || std::abs(sustained-4125)>125 || std::abs(quiet-500)>2) {
+                    app.exit(50); return;
+                }
+            }
+            std::printf("MPV_APP_DUCK_ROLLING_ANALYZED_PASS updates=%d frames=%u peak=%d\n",published,frames,maximum);
+            app.exit(0);
+        });
+        QTimer::singleShot(30000,&app,[&] { app.exit(51); });
+        poll.start();
+        return app.exec();
+    }
+
     if (args.size() == 2 && (args.at(1) == QStringLiteral("--test-live-duck-hold") ||
                              args.at(1) == QStringLiteral("--test-live-duck-rearm") ||
                              args.at(1) == QStringLiteral("--test-live-duck-pcm") ||
