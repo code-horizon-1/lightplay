@@ -403,7 +403,14 @@ void MpvPlayer::applyAudioSettings(const AudioSettings& settingsIn) {
             const auto leave = clampUnit(QStringLiteral("(%1-t)/0.35").arg(number(end + 0.35)));
             const auto envelope = QStringLiteral("(1-%1*%2*%3)")
                 .arg(number(1.0-std::pow(10.0, db/20.0)), enter, leave);
-            filters << QStringLiteral("aeval=exprs=val(ch)*%1:c=same").arg(envelope);
+            if (property("lightplay-smoke-duck-short-circuit").toBool()) {
+                // Keep the same sample-timed ramp; skip its arithmetic only outside
+                // the attack/release interval. Quote commas for FFmpeg's graph.
+                filters << QStringLiteral("aeval=exprs='val(ch)*if(between(t,%1,%2),%3,1)':c=same")
+                    .arg(number(attackStart), number(end + 0.35), envelope);
+            } else {
+                filters << QStringLiteral("aeval=exprs=val(ch)*%1:c=same").arg(envelope);
+            }
         }
     }
 #endif
