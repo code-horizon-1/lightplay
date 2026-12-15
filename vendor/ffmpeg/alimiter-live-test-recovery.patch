@@ -1,0 +1,33 @@
+diff --git a/libavfilter/af_alimiter.c b/libavfilter/af_alimiter.c
+index 786f210..c0d2ce8 100644
+--- a/libavfilter/af_alimiter.c
++++ b/libavfilter/af_alimiter.c
+@@ -73,6 +73,7 @@ typedef struct AudioLimiterContext {
+     int nextiter;
+     int nextlen;
+     int asc_changed;
++    int quiet_samples;
+ } AudioLimiterContext;
+ 
+ #define OFFSET(x) offsetof(AudioLimiterContext, x)
+@@ -171,6 +172,20 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *in)
+             peak = FFMAX(peak, fabs(sample));
+         }
+ 
++        if (peak > limit) {
++            s->quiet_samples = 0;
++        } else if (s->quiet_samples < buffer_size / channels) {
++            if (++s->quiet_samples == buffer_size / channels && s->att < 1.) {
++                // No above-limit sample remains in the lookahead ring.
++                // Drop stale release events left by long, constant peaks.
++                s->nextiter = 0;
++                s->nextlen = 0;
++                nextpos[0] = -1;
++                if (s->delta <= 0.)
++                    s->delta = (1. - s->att) / (inlink->sample_rate * release);
++            }
++        }
++
+         if (s->auto_release && peak > limit) {
+             s->asc += peak;
+             s->asc_c++;
