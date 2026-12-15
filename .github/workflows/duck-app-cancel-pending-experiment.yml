@@ -6,6 +6,9 @@ on:
       - 'src/player/**'
       - 'tests/test_mpv_playback.cpp'
       - '.github/workflows/duck-app-cancel-pending-experiment.yml'
+concurrency:
+  group: timed-duck-app-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
@@ -63,6 +66,8 @@ jobs:
           & build/playback-smoke/Release/lightplay_playback_smoke.exe --test-live-duck-pcm
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/playback-smoke/Release/lightplay_playback_smoke.exe --test-live-duck-cancel-pending
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & build/playback-smoke/Release/lightplay_playback_smoke.exe --test-live-duck-analyzed
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item Env:LIGHTPLAY_TEST_POST_CEILING
           ctest --test-dir build -C Release --output-on-failure
