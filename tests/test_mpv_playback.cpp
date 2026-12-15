@@ -171,7 +171,7 @@ bool reportBenchmarkUsage() {
 int measureOutput(QCoreApplication& app, double db, double volume, bool liveChange = false,
                   const QString& diagnosticCapture = QString(), quint32 diagnosticRate = 48000U,
                   const QString& stereoFixture = {}, const QString& benchmarkInput = {},
-                  quint32 testSinkRate = 0U, int duckBenchmark = 0) {
+                  quint32 testSinkRate = 0U, int duckBenchmark = 0, bool denseDuck = false) {
     const bool benchmark = !benchmarkInput.isEmpty();
     const bool diagnostic = !diagnosticCapture.isEmpty();
     QTemporaryDir temp;
@@ -201,7 +201,8 @@ int measureOutput(QCoreApplication& app, double db, double volume, bool liveChan
         if (duckBenchmark >= 2) {
             player.setProperty("lightplay-smoke-duck-short-circuit", QVariant(duckBenchmark == 3));
             player.setProperty("lightplay-smoke-detected-duck-event",
-                               QVariant(QVariantList{QVariant(10.0), QVariant(11.0), QVariant(-7.0)}));
+                               QVariant(QVariantList{QVariant(denseDuck ? 1.0 : 10.0),
+                                                     QVariant(denseDuck ? 58.0 : 11.0), QVariant(-7.0)}));
         }
         player.applyAudioSettings(audio);
         player.setVolumePercent(liveChange ? 100.0 : volume);
@@ -794,16 +795,17 @@ int main(int argc, char* argv[]) {
         return captureTransitions(app, mode, args.at(3));
     }
 #ifdef Q_OS_WIN
-    if (args.size() == 6 && args.at(1) == QStringLiteral("--benchmark-duck")) {
+    if ((args.size() == 6 || args.size() == 7) && args.at(1) == QStringLiteral("--benchmark-duck")) {
         bool valid = false;
         const auto rate = args.at(4).toUInt(&valid);
         const auto mode = args.at(5);
-        if (!valid || (rate != 48000U && rate != 96000U) || args.at(2).isEmpty() ||
+        const bool dense = args.size() == 7 && args.at(6) == QStringLiteral("dense");
+        if ((args.size() == 7 && !dense) || !valid || (rate != 48000U && rate != 96000U) || args.at(2).isEmpty() ||
             args.at(3).isEmpty() || (mode != QStringLiteral("off") && mode != QStringLiteral("window") && mode != QStringLiteral("gated")))
             return 1;
         return measureOutput(app, -30.0, 100.0, false, args.at(3), rate,
                              QStringLiteral("benchmark"), args.at(2), 0U,
-                             mode == QStringLiteral("off") ? 1 : mode == QStringLiteral("window") ? 2 : 3);
+                             mode == QStringLiteral("off") ? 1 : mode == QStringLiteral("window") ? 2 : 3, dense);
     }
     if (args.size() == 5 && args.at(1) == QStringLiteral("--benchmark-ceiling")) {
         bool validRate = false;
