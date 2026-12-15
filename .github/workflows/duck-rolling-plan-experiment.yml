@@ -1,0 +1,23 @@
+name: Experimental rolling duck plan boundaries
+on:
+  push:
+    branches: [dot/experiment-duck-rolling-plan]
+permissions:
+  contents: read
+jobs:
+  native-core:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Configure native-only experiment
+        run: cmake -S tools/experiments/native-duck -B build-duck-native -DCMAKE_BUILD_TYPE=Release
+      - name: Build optimised experiment
+        run: cmake --build build-duck-native --config Release
+      - name: Verify bounded rolling coverage and native core invariants
+        run: ctest --test-dir build-duck-native -C Release --verbose
