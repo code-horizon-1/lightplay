@@ -1,4 +1,5 @@
 #include "ui/main_window.hpp"
+#include "player/scan_wav.hpp"
 
 #include "ui/audio_settings_panel.hpp"
 #include "ui/theme.hpp"
@@ -126,106 +127,6 @@ QString archiveEntryUrl(const QString& archivePath, const QString& entry) {
         entry.toStdString()));
 }
 
-
-// Stream one dumped WAV segment into the analyser in bounded chunks.
-// Supports PCM 16/24/32-bit int and 32-bit float, incl. WAVE_FORMAT_
-// EXTENSIBLE (ao=pcm writes plain WAV; format tag read from fmt chunk).
-bool feedWavSegment(
-    QFile& file,
-    const std::function<void(const float*, std::size_t)>& sink,
-    std::size_t& channelsOut, double& sampleRateOut) {
-    const auto readExact = [&file](char* dst, qint64 n) {
-        return file.read(dst, n) == n;
-    };
-    char header[12];
-    if (!readExact(header, 12) || std::memcmp(header, "RIFF", 4) != 0 ||
-        std::memcmp(header + 8, "WAVE", 4) != 0) {
-        return false;
-    }
-    int formatTag = 0;
-    int channels = 0;
-    int sampleRate = 0;
-    int bitsPerSample = 0;
-    bool haveFmt = false;
-    while (!file.atEnd()) {
-        char chunkHeader[8];
-        if (!readExact(chunkHeader, 8)) {
-            return false;
-        }
-        std::uint32_t chunkSize = 0;
-        std::memcpy(&chunkSize, chunkHeader + 4, 4);
-        if (std::memcmp(chunkHeader, "fmt ", 4) == 0) {
-            QByteArray fmt = file.read(chunkSize);
-            if (fmt.size() < 16) {
-                return false;
-            }
-            std::memcpy(&formatTag, fmt.constData(), 2);
-            std::memcpy(&channels, fmt.constData() + 2, 2);
-            std::memcpy(&sampleRate, fmt.constData() + 4, 4);
-            std::memcpy(&bitsPerSample, fmt.constData() + 14, 2);
-            if (formatTag == 0xFFFE && fmt.size() >= 40) {  // extensible
-                std::memcpy(&formatTag, fmt.constData() + 24, 2);
-            }
-            haveFmt = channels > 0 && sampleRate > 0;
-            if (chunkSize % 2 == 1) {
-                file.seek(file.pos() + 1);
-            }
-        } else if (std::memcmp(chunkHeader, "data", 4) == 0) {
-            if (!haveFmt) {
-                return false;
-            }
-            channelsOut = static_cast<std::size_t>(channels);
-            sampleRateOut = static_cast<double>(sampleRate);
-            const int bytesPerSample = bitsPerSample / 8;
-            if (bytesPerSample <= 0) {
-                return false;
-            }
-            const qint64 frameBytes = static_cast<qint64>(bytesPerSample) * channels;
-            qint64 remaining = chunkSize;
-            std::vector<float> pcm;
-            pcm.reserve(262144);
-            while (remaining > 0) {
-                const qint64 want = std::min<qint64>(remaining, 1 << 20);
-                const QByteArray raw = file.read(want - want % frameBytes);
-                if (raw.isEmpty()) {
-                    break;
-                }
-                remaining -= raw.size();
-                const std::size_t frames =
-                    static_cast<std::size_t>(raw.size() / frameBytes);
-                pcm.resize(frames * static_cast<std::size_t>(channels));
-                for (std::size_t i = 0; i < pcm.size(); ++i) {
-                    const char* src = raw.constData() + i * bytesPerSample;
-                    float value = 0.0f;
-                    if (formatTag == 3 && bitsPerSample == 32) {
-                        std::memcpy(&value, src, 4);
-                    } else if (bitsPerSample == 16) {
-                        std::int16_t v = 0;
-                        std::memcpy(&v, src, 2);
-                        value = v / 32768.0f;
-                    } else if (bitsPerSample == 24) {
-                        std::int32_t v = static_cast<std::uint8_t>(src[0]) |
-                                         (static_cast<std::uint8_t>(src[1]) << 8) |
-                                         (static_cast<std::int8_t>(src[2]) << 16);
-                        value = static_cast<float>(v) / 8388608.0f;
-                    } else if (bitsPerSample == 32) {
-                        std::int32_t v = 0;
-                        std::memcpy(&v, src, 4);
-                        value = static_cast<float>(v / 2147483648.0);
-                    } else {
-                        return false;
-                    }
-                    pcm[i] = value;
-                }
-                sink(pcm.data(), frames);
-            }
-            return true;
-        } else {
-            file.seek(file.pos() + chunkSize + (chunkSize % 2));
-        }
-    }
-    return false;
-}
 
 }  // namespace
 
@@ -2407,8 +2308,6 @@ void MainWindow::maybeStartPreAnalysis() {
                     break;
                 }
                 QFile wav(wavPath);
-                std::size_t channels = 0;
-                double sampleRate = 0.0;
                 bool fed = false;
                 if (wav.open(QIODevice::ReadOnly)) {
                     if (!analyserReady) {
@@ -2421,25 +2320,16 @@ void MainWindow::maybeStartPreAnalysis() {
                             std::make_unique<analysis::StreamingAnalyser>(config);
                         analyserReady = true;
                     }
-                    fed = feedWavSegment(
-                        wav,
+                    fed = player::feedScanWav(
+                        wav, 2, static_cast<quint32>(std::ceil(length * 48000.0)) + 4096, *cancel,
                         [&analyser](const float* pcm, std::size_t frames) {
                             analyser->addChunk(pcm, frames);
-                        },
-                        channels, sampleRate);
+                        });
                     wav.close();
                 }
                 QFile::remove(wavPath);
                 if (!fed) {
-                    error = scanFailedText;
-                    break;
-                }
-                if (channels != config.channels ||
-                    sampleRate != config.sampleRateHz) {
-                    // Safety net: dump should always be 48 kHz stereo;
-                    // if a future mpv changes that, fail loudly instead
-                    // of analysing with skewed timing/energy.
-                    error = scanFailedText;  // format mismatch: fail loudly
+                    if (!cancel->load()) error = scanFailedText;
                     break;
                 }
                 const int percent = static_cast<int>(
@@ -2583,13 +2473,11 @@ void MainWindow::maybeStartRealtime() {
                     break;
                 }
                 QFile wav(wavPath);
-                std::size_t channels = 0;
-                double sampleRate = 0.0;
                 bool fed = false;
                 if (wav.open(QIODevice::ReadOnly)) {
                     double fedSeconds = 0.0;
-                    fed = feedWavSegment(
-                        wav,
+                    fed = player::feedScanWav(
+                        wav, 2, static_cast<quint32>(std::ceil(length * 48000.0)) + 4096, *cancel,
                         [this, start, &fedSeconds](const float* pcm,
                                                    std::size_t frames) {
                             std::lock_guard<std::mutex> lock(realtimeMutex_);
@@ -2599,12 +2487,11 @@ void MainWindow::maybeStartRealtime() {
                             }
                             fedSeconds +=
                                 static_cast<double>(frames) / 48000.0;
-                        },
-                        channels, sampleRate);
+                        });
                     wav.close();
                 }
                 QFile::remove(wavPath);
-                if (!fed || channels != 2 || sampleRate != 48000.0) {
+                if (!fed) {
                     break;  // fail quiet: ceiling limiter still protects
                 }
             }
