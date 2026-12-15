@@ -168,16 +168,18 @@ def detected_main(exe):
                     raise ValueError(f"Failed automatically detected event {label} {side}")
 
 
-def multi_main(exe):
+def multi_main(exe, table=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        pairs = zip("LR", capture(exe, "multi-off", root/"ref.wav"),
-                    capture(exe, "multi-pts", root/"candidate.wav"))
+        prefix = "table-" if table else "multi-"
+        second = 1.84 if table else 3.55
+        pairs = zip("LR", capture(exe, prefix+"off", root/"ref.wav"),
+                    capture(exe, prefix+"pts", root/"candidate.wav"))
         for side, ref, result in pairs:
             if len(ref) != len(result) or abs(len(ref)/RATE - 6) > 0.025:
                 raise ValueError(f"{side}: unmatched PCM duration")
             for number, (start, end, peak, expected) in enumerate(
-                    ((0.50, 1.35, 18427, -7.0), (3.55, 3.85, 26029, -10.0)), 1):
+                    ((0.50, 1.35, 18427, -7.0), (second, second+.30, 26029, -10.0)), 1):
                 lo, end_idx = round((start-.03)*RATE), round(end*RATE)
                 def on(x):
                     return next(i for i in range(lo, round((start+.03)*RATE)) if abs(x[i]) > 2250)
@@ -190,7 +192,21 @@ def multi_main(exe):
                 if (abs(b-a)>RATE*.020 or abs(a/RATE-start)>.020 or abs(base_full-peak)>15 or
                     abs(first-expected)>.35 or abs(total-expected)>.35):
                     raise ValueError(f"{side}: unmatched onset or independent target in event {number}")
-            for lo, hi in ((.08,.20), (2.1,2.9), (4.4,5.5)):
+            if table:
+                # The analyser marks 1.35s as end of event one and 1.84s as
+                # event two onset. Their release/attack overlap 1.59–1.70s.
+                errors, strongest_vs_product = [], []
+                for i in range(round(1.60*RATE),round(1.69*RATE)):
+                    t=i/RATE
+                    release=1-(1-10**(-7/20))*(1.70-t)/.350
+                    attack=1-(1-10**(-10/20))*(t-1.59)/.230
+                    errors.append(abs(result[i]-round(ref[i]*min(release,attack))))
+                    strongest_vs_product.append(abs(round(ref[i]*min(release,attack))-round(ref[i]*release*attack)))
+                print(f"TABLE_PLAYER {side}: overlap max error {max(errors)}, distinguishable product error {max(strongest_vs_product)}",flush=True)
+                if max(errors)>3 or max(strongest_vs_product)<25:
+                    raise ValueError(f"{side}: overlap was not the stronger individual reduction")
+            quiet = ((.08,.20),(2.7,3.5),(4.4,5.5)) if table else ((.08,.20),(2.1,2.9),(4.4,5.5))
+            for lo, hi in quiet:
                 x=ref[round(lo*RATE):round(hi*RATE)]
                 y=result[round(lo*RATE):round(hi*RATE)]
                 maximum=max(abs(a-b) for a,b in zip(x,y))
@@ -201,4 +217,7 @@ def multi_main(exe):
 
 if __name__ == "__main__":
     task = multi_main if "--multi-only" in sys.argv[2:] else detected_main if "--detected-only" in sys.argv[2:] else main
-    task(sys.argv[1])
+    if "--table-only" in sys.argv[2:]:
+        multi_main(sys.argv[1], table=True)
+    else:
+        task(sys.argv[1])
