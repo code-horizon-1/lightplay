@@ -13,9 +13,12 @@ import wave
 fixture = import_module("benchmark-ceiling-windows")
 
 
-def one(exe, source, output, rate, mode):
+def one(exe, source, output, rate, mode, dense):
     env = {k: v for k, v in os.environ.items() if not k.startswith("LIGHTPLAY_TEST_")}
-    p = subprocess.run([exe, "--benchmark-duck", str(source), str(output), str(rate), mode],
+    args = [exe, "--benchmark-duck", str(source), str(output), str(rate), mode]
+    if dense:
+        args.append("dense")
+    p = subprocess.run(args,
                        env=env, capture_output=True, text=True, errors="replace", timeout=60)
     if p.returncode:
         raise RuntimeError(f"{mode}: failed ({p.returncode}): {p.stderr}")
@@ -27,7 +30,7 @@ def one(exe, source, output, rate, mode):
                 or abs(wav.getnframes()-60*rate) > 0.030*rate):
             raise ValueError("Invalid captured PCM")
         values = []
-        for t in (2.05, 10.05, 12.05):
+        for t in ((0.05, 10.05, 59.05) if dense else (2.05, 10.05, 12.05)):
             wav.setpos(round(t*rate))
             samples = array("h", wav.readframes(round(0.12*rate)))
             if sys.byteorder != "little":
@@ -37,7 +40,7 @@ def one(exe, source, output, rate, mode):
     return float(metric[1]), int(metric[2])/1048576, values
 
 
-def main(exe):
+def main(exe, dense):
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)
         for rate in (48000, 96000):
@@ -50,7 +53,7 @@ def main(exe):
                 order = modes_list[shift:] + modes_list[:shift]
                 if pair >= 4:
                     order = order[::-1]
-                modes = {mode: one(exe,source,output,rate,mode) for mode in order}
+                modes = {mode: one(exe,source,output,rate,mode,dense) for mode in order}
                 a,b,g = modes["off"],modes["window"],modes["gated"]
                 for c in range(2):
                     if not all(24400 <= x[c] <= 24700 for x in a[2]):
@@ -68,11 +71,11 @@ def main(exe):
                     saved.append(b[0]-g[0])
                     mem.append(g[1]-a[1])
                     print(f"{rate} Hz triplet {pair}: bypass {a[:2]}, original {b[:2]}, gated {g[:2]}",flush=True)
-            print(f"DUCK_GATE_BENCH {rate} Hz / 60 s / 6 triplets: original CPU delta {median(cpu):+.4f}s, "
+            print(f"DUCK_GATE_BENCH {'dense' if dense else 'sparse'} {rate} Hz / 60 s / 6 triplets: original CPU delta {median(cpu):+.4f}s, "
                   f"gated CPU delta {median(gated_cpu):+.4f}s, gated CPU saved {median(saved):+.4f}s "
                   f"(range {min(saved):+.4f} to {max(saved):+.4f}s); gated peak WS delta {median(mem):+.3f} MiB",flush=True)
             source.unlink()
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], "--dense" in sys.argv[2:])
