@@ -168,5 +168,37 @@ def detected_main(exe):
                     raise ValueError(f"Failed automatically detected event {label} {side}")
 
 
+def multi_main(exe):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pairs = zip("LR", capture(exe, "multi-off", root/"ref.wav"),
+                    capture(exe, "multi-pts", root/"candidate.wav"))
+        for side, ref, result in pairs:
+            if len(ref) != len(result) or abs(len(ref)/RATE - 6) > 0.025:
+                raise ValueError(f"{side}: unmatched PCM duration")
+            for number, (start, end, peak, expected) in enumerate(
+                    ((0.50, 1.35, 18427, -7.0), (3.55, 3.85, 26029, -10.0)), 1):
+                lo, end_idx = round((start-.03)*RATE), round(end*RATE)
+                def on(x):
+                    return next(i for i in range(lo, round((start+.03)*RATE)) if abs(x[i]) > 2250)
+                a,b=on(ref),on(result)
+                base_first=max(map(abs,ref[a:a+RATE//50]))
+                base_full=max(map(abs,ref[lo:end_idx]))
+                first=20*log10(max(map(abs,result[b:b+RATE//50]))/base_first)
+                total=20*log10(max(map(abs,result[lo:end_idx]))/base_full)
+                print(f"MULTI_DUCK {side} event {number}: onset {b/RATE:.5f}s, first {first:.3f}dB, peak {total:.3f}dB",flush=True)
+                if (abs(b-a)>RATE*.020 or abs(a/RATE-start)>.020 or abs(base_full-peak)>15 or
+                    abs(first-expected)>.35 or abs(total-expected)>.35):
+                    raise ValueError(f"{side}: unmatched onset or independent target in event {number}")
+            for lo, hi in ((.08,.20), (2.1,2.9), (4.4,5.5)):
+                x=ref[round(lo*RATE):round(hi*RATE)]
+                y=result[round(lo*RATE):round(hi*RATE)]
+                maximum=max(abs(a-b) for a,b in zip(x,y))
+                print(f"MULTI_DUCK {side} quiet {lo:.2f}–{hi:.2f}s: max sample delta {maximum}",flush=True)
+                if not 1020 <= max(map(abs,x)) <= 1028 or maximum>3:
+                    raise ValueError(f"{side}: quiet region modified")
+
+
 if __name__ == "__main__":
-    (detected_main if "--detected-only" in sys.argv[2:] else main)(sys.argv[1])
+    task = multi_main if "--multi-only" in sys.argv[2:] else detected_main if "--detected-only" in sys.argv[2:] else main
+    task(sys.argv[1])
