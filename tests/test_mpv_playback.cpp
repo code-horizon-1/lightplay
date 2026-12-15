@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QFile>
+#include <QFileInfo>
 #include <QObject>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -782,14 +783,32 @@ int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
     const auto args = app.arguments();
     if (args.size() == 2 && (args.at(1) == QStringLiteral("--test-live-duck-hold") ||
-                             args.at(1) == QStringLiteral("--test-live-duck-rearm"))) {
-        const bool rearm = args.at(1) == QStringLiteral("--test-live-duck-rearm");
+                             args.at(1) == QStringLiteral("--test-live-duck-rearm") ||
+                             args.at(1) == QStringLiteral("--test-live-duck-pcm"))) {
+        const bool pcm = args.at(1) == QStringLiteral("--test-live-duck-pcm");
+        const bool rearm = pcm || args.at(1) == QStringLiteral("--test-live-duck-rearm");
         QTemporaryDir dir;
         const auto input = dir.filePath(QStringLiteral("hold-input.wav"));
-        if (!dir.isValid() || !writeFixture(input, true, true)) return 21;
+        const auto capture = dir.filePath(QStringLiteral("seek-output.pcm"));
+        if (!dir.isValid()) return 21;
+        if (pcm) {
+            QFile file(input);
+            if (!file.open(QIODevice::WriteOnly)) return 21;
+            QDataStream out(&file);
+            out.setByteOrder(QDataStream::LittleEndian);
+            constexpr quint32 rate = 48000, frames = rate * 6;
+            out.writeRawData("RIFF",4); out << quint32{36+frames*2};
+            out.writeRawData("WAVEfmt ",8);
+            out << quint32{16} << quint16{1} << quint16{1} << rate << quint32{rate*2} << quint16{2} << quint16{16};
+            out.writeRawData("data",4); out << quint32{frames*2};
+            for (quint32 i = 0; i < frames; ++i)
+                out << static_cast<qint16>(std::lround(14000.0*std::sin(6.283185307179586 * 701.0 * static_cast<double>(i) / rate)));
+            if (!file.flush() || out.status() != QDataStream::Ok) return 21;
+        } else if (!writeFixture(input, true, true)) return 21;
         lightplay::player::MpvPlayer player;
         player.setProperty("lightplay-smoke-live-duck", true);
         player.setProperty("lightplay-smoke-duck-debug", rearm);
+        if (pcm) player.setProperty("lightplay-smoke-timed-pcm", capture);
         QString error;
         if (!player.initialise(0, &error)) {
             std::fprintf(stderr, "%s\n", qPrintable(error));
@@ -800,14 +819,58 @@ int main(int argc, char* argv[]) {
         const auto epoch = player.testDuckEpoch();
         QTimer poll;
         quint64 rearmEpoch = 0;
+        qint64 heldAtBytes = 0, resumedAtBytes = 0;
+        bool resumed = false;
         poll.setInterval(25);
         QObject::connect(&poll, &QTimer::timeout, &app, [&] {
+            if (resumed) {
+                if (player.positionSeconds() < 1.35) return;
+                poll.stop();
+                player.stop();
+                QFile f(capture);
+                if (!f.open(QIODevice::ReadOnly)) { app.exit(31); return; }
+                const auto raw = f.readAll();
+                if (raw.size()%2 != 0 || heldAtBytes < 48000 ||
+                    resumedAtBytes <= heldAtBytes || raw.size()-resumedAtBytes < 30000) {
+                    std::fprintf(stderr,"Short PCM spans: hold=%lld resume=%lld end=%lld\n",
+                        static_cast<long long>(heldAtBytes),static_cast<long long>(resumedAtBytes),static_cast<long long>(raw.size()));
+                    app.exit(32); return;
+                }
+                int totalPeak=0, beforePeak=0, afterPeak=0, zeros=0, longest=0;
+                for (qsizetype i=0; i+1<raw.size(); i+=2) {
+                    const int u = static_cast<unsigned char>(raw.at(i)) +
+                         256*static_cast<unsigned char>(raw.at(i+1));
+                    const int peak = std::abs(u >= 32768 ? u-65536 : u);
+                    totalPeak = std::max(totalPeak,peak);
+                    if (i >= 16000 && i < heldAtBytes-8000) beforePeak=std::max(beforePeak,peak);
+                    if (i >= resumedAtBytes+24000) afterPeak=std::max(afterPeak,peak);
+                    if (i >= heldAtBytes && i < resumedAtBytes) {
+                        zeros = peak <= 1 ? zeros+1 : 0;
+                        longest=std::max(longest,zeros);
+                    }
+                }
+                std::printf("DUCK_PCM_MEASURE total=%d before=%d after=%d mute_frames=%d\n",totalPeak,beforePeak,afterPeak,longest);
+                if (totalPeak > 8232 || beforePeak < 7350 || afterPeak < 6800 ||
+                    afterPeak > 7100 || longest < 128 || player.testTryDuckResume(rearmEpoch)) {
+                    app.exit(33); return;
+                }
+                std::puts("MPV_APP_DUCK_PCM_PASS");
+                app.exit(0);
+                return;
+            }
             if (rearmEpoch != 0) {
+                const qint64 written = pcm ? QFileInfo(capture).size() : 0;
                 if (!player.testTryDuckResume(rearmEpoch)) return;
                 poll.stop();
                 if (player.isPaused() || player.isMuted() ||
                     player.testPublishDuck(epoch, 2, 9000000, QStringLiteral("-"))) {
                     app.exit(28);
+                    return;
+                }
+                if (pcm) {
+                    resumedAtBytes = written;
+                    resumed = true;
+                    poll.start();
                     return;
                 }
                 player.stop();
@@ -831,6 +894,7 @@ int main(int argc, char* argv[]) {
                 return;
             }
             player.seekSeconds(0.50);
+            if (pcm) heldAtBytes = QFileInfo(capture).size();
             if (player.testDuckEpoch() == epoch || !player.isPaused() || !player.isMuted() ||
                 player.testPublishDuck(epoch, 2, 9000000, QStringLiteral("-"))) {
                 app.exit(25);
