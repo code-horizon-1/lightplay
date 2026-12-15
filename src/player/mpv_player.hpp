@@ -55,6 +55,8 @@ public:
 #ifdef LIGHTPLAY_HEADLESS_SMOKE
     [[nodiscard]] std::optional<experimental::DuckReceipt> testDuckReceipt() const;
     [[nodiscard]] quint64 testDuckEpoch() const noexcept { return testDuckEpoch_; }
+    bool testRequestDuckRearm(quint64 epoch, double targetSeconds);
+    bool testTryDuckResume(quint64 epoch);
     bool testPublishDuck(quint64 epoch, qint64 seq, qint64 sealUs, const QString& rows);
 #endif
 
@@ -197,6 +199,10 @@ private:
     bool testHoldDuckTimeline();
     quint64 testDuckEpoch_ = 1;
     bool testDuckHeld_ = false;
+    bool testWasMuted_ = false;
+    int testSeekBarrier_ = 0;
+    double testSeekTarget_ = 0.0;
+    [[nodiscard]] QByteArray testDuckLabel() const;
 #endif
     void pollEvents();
     bool command(const char* args[]);
