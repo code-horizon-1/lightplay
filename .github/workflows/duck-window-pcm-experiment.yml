@@ -55,3 +55,6 @@ jobs:
       - name: Measure analyser-triggered ducking at shifted PCM onsets
         shell: pwsh
         run: python tools/experiments/measure-duck-startup.py build/playback-smoke/Release/lightplay_playback_smoke.exe --detected-only
+      - name: Benchmark timestamped duck filter with matched PCM control
+        shell: pwsh
+        run: python tools/experiments/benchmark-duck-window-windows.py build/playback-smoke/Release/lightplay_playback_smoke.exe
